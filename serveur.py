@@ -176,6 +176,19 @@ class Session:
         (self.sortie / "cache" / "retouche").mkdir(parents=True, exist_ok=True)
         self.sauver_decisions()
 
+    # --- Suppression guidée dans Google Photos ----------------------------------------
+    def google_faites(self):
+        return lire_json(self.sortie / "google_supprimees.json", {})
+
+    def marquer_google(self, pid, fait):
+        d = self.google_faites()
+        if fait:
+            d[pid] = time.time()
+        else:
+            d.pop(pid, None)
+        ecrire_json(self.sortie / "google_supprimees.json", d)
+        return d
+
     def photo(self, pid):
         """Infos d'une photo + ses réglages « Récupérer » éventuels (pour les rendus et l'export)."""
         return dict(self.photos[pid], recup=self.recup.get(pid))
@@ -557,6 +570,7 @@ class Appli:
         self.serveur_tel = None
         self.port = 0
         self.install_ia = None  # processus d'installation de l'IA en cours
+        self.takeout = None  # dernier export Google Takeout parcouru
         threading.Thread(target=self._verifier_ia, daemon=True).start()
 
     # --- Installation de l'IA depuis l'appli ---------------------------------------
@@ -658,6 +672,7 @@ class Appli:
                 info["couverture"] = couv
                 info["exporte"] = (d / "_TRI" / "export").exists()
                 info["a_jour"] = a.get("version") == analyse.VERSION_ANALYSE
+                info["google"] = any(p.get("url_google") for p in photos)
             res.append(info)
         return res
 
@@ -706,7 +721,7 @@ class Appli:
         actuelles = {e["id"] for e in analyse.lister_photos(dossier)}
         return actuelles | deplacees == {p["id"] for p in a.get("photos", [])}
 
-    def _analyser(self, dossier: Path, reanalyser):
+    def _analyser(self, dossier: Path, reanalyser, fin=True):
         sid = sid_de(dossier)
         try:
             ancienne_session = self.sessions.pop(sid, None)
@@ -744,13 +759,117 @@ class Appli:
                         p["badges"] = [b for b in p.get("badges", []) if b != "redressée automatiquement"]
                 ecrire_json(sortie / "analyse.json", resultat)
             self.ajouter_biblio(dossier)
-            self.tache.update(etat="termine", etape="Terminé",
-                              message=f"{resultat['nb_meilleures']} meilleures proposées sur "
-                                      f"{len(resultat['photos'])} photos.")
+            if fin:
+                self.tache.update(etat="termine", etape="Terminé",
+                                  message=f"{resultat['nb_meilleures']} meilleures proposées sur "
+                                          f"{len(resultat['photos'])} photos.")
+            return resultat
         except Exception as exc:
             traceback.print_exc()
             noter_erreur("Tâche de fond\n" + traceback.format_exc())
+            if not fin:
+                raise
             self.tache.update(etat="erreur", message=str(exc))
+
+    # --- Export Google Takeout ------------------------------------------------------
+    def scanner_takeout(self, racine: Path):
+        """Cherche les albums d'un export Google Takeout (dossier déjà extrait, ou dossier de .zip)."""
+        import re
+        if not racine.is_dir():
+            raise FileNotFoundError(f"Dossier introuvable : {racine}")
+        zips = sorted(racine.glob("*.zip"))
+        if zips:
+            return {"racine": str(racine), "zips": [z.name for z in zips],
+                    "taille_go": round(sum(z.stat().st_size for z in zips) / 1e9, 1), "albums": []}
+        albums = []
+        for d, _sous, fichiers in os.walk(racine):
+            if "_TRI" in Path(d).parts:
+                continue
+            medias = [f for f in fichiers if Path(f).suffix.lower() in EXT_PHOTOS]
+            if not medias:
+                continue
+            dp = Path(d)
+            taille = sum((dp / f).stat().st_size for f in medias)
+            annee = bool(re.match(r"^(photos (from|de|von|del|di) \d{4}|\d{4})$", dp.name.lower()))
+            albums.append({"chemin": str(dp), "nom": dp.name, "n": len(medias),
+                           "taille_go": round(taille / 1e9, 2), "annee": annee,
+                           "analyse": (dp / "_TRI" / "analyse.json").exists()})
+        albums.sort(key=lambda a: (a["annee"], a["nom"].lower()))
+        self.takeout = {"racine": str(racine), "zips": [], "albums": albums}
+        return self.takeout
+
+    def lancer_extraction_takeout(self, racine: Path):
+        if self.occupe():
+            raise RuntimeError("Une autre tâche est en cours, attends qu'elle se termine.")
+        dest = Path(config_tri.config_locale()["dossier_import"]) / "Google Photos (export)"
+        self.tache = {"etat": "en cours", "type": "extraction", "sid": "", "nom": "Export Google Photos",
+                      "etape": "Extraction des fichiers .zip", "fait": 0, "total": 0, "message": "", "debut": time.time()}
+        threading.Thread(target=self._extraire, args=(racine, dest), daemon=True).start()
+        return {"dossier": str(dest)}
+
+    def _extraire(self, racine: Path, dest: Path):
+        import zipfile
+        try:
+            zips = sorted(racine.glob("*.zip"))
+            membres = []
+            for z in zips:
+                with zipfile.ZipFile(z) as zf:
+                    membres += [(z, i) for i in zf.infolist() if not i.is_dir()]
+            total = sum(i.file_size for _z, i in membres) or 1
+            fait, ouverts = 0, {}
+            dest.mkdir(parents=True, exist_ok=True)
+            for k, (z, info) in enumerate(membres, 1):
+                zf = ouverts.get(z) or ouverts.setdefault(z, zipfile.ZipFile(z))
+                cible = (dest / info.filename).resolve()
+                if dest.resolve() not in cible.parents:
+                    continue  # chemin suspect dans l'archive : ignoré
+                if not (cible.exists() and cible.stat().st_size == info.file_size):
+                    cible.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(info) as src, open(cible, "wb") as dst:
+                        shutil.copyfileobj(src, dst, 1024 * 1024)
+                fait += info.file_size
+                if k % 25 == 0 or k == len(membres):
+                    self.tache.update(fait=k, total=len(membres), message=f"{fait / 1e9:.1f} / {total / 1e9:.1f} Go")
+            for zf in ouverts.values():
+                zf.close()
+            res = self.scanner_takeout(dest)
+            self.tache.update(etat="termine", type="extraction",
+                              message=f"{len(res['albums'])} album(s) trouvé(s). Choisis ceux à trier ci-dessous.")
+        except Exception as exc:
+            traceback.print_exc()
+            noter_erreur("Extraction Takeout\n" + traceback.format_exc())
+            self.tache.update(etat="erreur", message=str(exc))
+
+    def lancer_analyses(self, chemins):
+        """Analyse plusieurs albums à la suite."""
+        if self.occupe():
+            raise RuntimeError("Une autre tâche est en cours, attends qu'elle se termine.")
+        dossiers = [Path(c) for c in chemins if Path(c).is_dir()]
+        if not dossiers:
+            raise ValueError("Aucun album choisi.")
+        self.tache = {"etat": "en cours", "type": "analyse", "sid": sid_de(dossiers[0]), "nom": dossiers[0].name,
+                      "etape": "Préparation", "fait": 0, "total": 0, "message": "", "debut": time.time()}
+
+        def travail():
+            ok, erreurs = 0, []
+            for n, d in enumerate(dossiers, 1):
+                self.tache.update(nom=f"{d.name} (album {n}/{len(dossiers)})", sid=sid_de(d))
+                try:
+                    if (d / "_TRI" / "analyse.json").exists() and self._analyse_a_jour(d):
+                        self.ajouter_biblio(d)  # déjà analysé : on garde tel quel
+                    else:
+                        self._analyser(d, reanalyser=False, fin=False)
+                    ok += 1
+                except Exception as exc:
+                    erreurs.append(f"{d.name} : {exc}")
+            msg = f"{ok} album(s) analysé(s)." + (f" Problème sur : {'; '.join(erreurs)}" if erreurs else "")
+            self.tache.update(etat="termine" if ok else "erreur", etape="Terminé", message=msg,
+                              sid=sid_de(dossiers[-1]) if len(dossiers) == 1 else "", nom="Albums Google Photos")
+            if self.takeout:
+                for a in self.takeout.get("albums", []):
+                    a["analyse"] = (Path(a["chemin"]) / "_TRI" / "analyse.json").exists()
+        threading.Thread(target=travail, daemon=True).start()
+        return {"ok": True, "n": len(dossiers)}
 
     def lancer_import(self, racine: str, nom: str, analyser_ensuite=True):
         if self.occupe():
@@ -912,6 +1031,7 @@ def creer_gestionnaire(appli: Appli):
                         "dossier_import": config_tri.config_locale()["dossier_import"],
                         "telephone": appli.serveur_tel is not None,
                         "installation_ia": appli.etat_installation_ia(),
+                        "takeout": appli.takeout,
                         "python": platform.python_version(),
                         "python_ok": (3, 10) <= sys.version_info[:2] <= (3, 13),
                         "sur_telephone": self.client_address[0] not in ("127.0.0.1", "::1")})
@@ -946,7 +1066,7 @@ def creer_gestionnaire(appli: Appli):
             if reste == "donnees":
                 cfg, infos = config_tri.charger()
                 return self._json({"analyse": s.analyse, "decisions": s.decisions, "export": s.export,
-                                   "recup": s.recup,
+                                   "recup": s.recup, "google_faites": s.google_faites(),
                                    "reglages_infos": infos, "envoi": cfg["envoi_google_photos"],
                                    "deplacees": len(s.deplacees())})
             if reste == "export":
@@ -1021,6 +1141,24 @@ def creer_gestionnaire(appli: Appli):
                 if chemin == "/api/ouvrir_dossier_sortie":
                     s = next(x for x in appli.biblio() if x["sid"] == corps.get("sid"))
                     ouvrir_dossier(Path(s["dossier"]))
+                    return self._json({"ok": True})
+                if chemin == "/api/takeout/scanner":
+                    dossier = corps.get("chemin", "").strip().strip('"')
+                    if not dossier:
+                        if not local:
+                            raise ValueError("Le choix de dossier se fait sur le PC.")
+                        dossier = choisir_dossier_dialogue("Choisis le dossier de ton export Google Takeout")
+                        if not dossier:
+                            return self._json({"annule": True})
+                    res = appli.scanner_takeout(Path(dossier).expanduser().resolve())
+                    if res.get("zips"):
+                        appli.lancer_extraction_takeout(Path(res["racine"]))
+                        return self._json({"extraction": True, **res})
+                    return self._json(res)
+                if chemin == "/api/takeout/analyser":
+                    return self._json(appli.lancer_analyses(corps.get("chemins") or []))
+                if chemin == "/api/takeout/oublier":
+                    appli.takeout = None
                     return self._json({"ok": True})
                 if chemin == "/api/installer_ia":
                     if not local:
@@ -1098,6 +1236,11 @@ def creer_gestionnaire(appli: Appli):
                     return self._json({"erreur": "photo inconnue"}, 400)
                 s.sauver_recup(pid, corps.get("reglages"))
                 return self._json({"ok": True, "recup": s.recup})
+            if action == "google_fait":
+                pid = corps.get("id")
+                if pid not in s.photos:
+                    return self._json({"erreur": "photo inconnue"}, 400)
+                return self._json({"faites": s.marquer_google(pid, bool(corps.get("fait", True)))})
             if action == "copie":
                 pid = corps.get("id")
                 if pid not in s.photos:

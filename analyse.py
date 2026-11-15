@@ -37,7 +37,18 @@ def recharger_reglages():
 
 EXT_RAW = {".nef", ".nrw", ".cr2", ".cr3", ".crw", ".arw", ".srf", ".sr2", ".raf",
            ".orf", ".rw2", ".pef", ".srw", ".rwl", ".dng", ".3fr", ".iiq"}
-EXT_JPG = {".jpg", ".jpeg"}
+EXT_JPG = {".jpg", ".jpeg", ".heic", ".heif", ".png", ".webp"}  # JPEG et photos de téléphone
+
+try:  # photos HEIC des iPhone (souvent présentes dans Google Photos)
+    import pillow_heif
+    pillow_heif.register_heif_opener()
+except Exception:
+    pass
+
+# Versions retouchées dans Google Photos : même photo que l'original côté Google
+SUFFIXES_MODIFIE = ("-edited", "-modifié", "-modifie", "-bearbeitet", "-editado", "-modificato", "-bewerkt")
+JSON_A_IGNORER = {"metadata.json", "métadonnées.json", "metadonnees.json", "print-subscriptions.json",
+                  "shared_album_comments.json", "user-generated-memory-titles.json"}
 TAILLE_APERCU = 1200    # côté long pour les mesures
 TAILLE_MINIATURE = 640  # côté long des vignettes de la grille (et pour l'IA)
 VERSION_ANALYSE = 7
@@ -46,16 +57,63 @@ VERSION_ANALYSE = 7
 # ---------------------------------------------------------------------------
 # Lecture des fichiers
 # ---------------------------------------------------------------------------
-def lister_photos(dossier: Path):
-    """Associe RAW et JPG du même nom (une seule entrée par prise de vue)."""
-    entrees = {}
-    for f in sorted(dossier.iterdir()):
-        if not f.is_file():
+def index_takeout(dossier: Path):
+    """Fichiers JSON d'un export Google Takeout : vraie date de prise de vue et lien
+    de chaque photo dans Google Photos. Clé : (nom du fichier en minuscules, n° de doublon)."""
+    import json
+    import re
+    index = {}
+    for j in dossier.glob("*.json"):
+        if j.name.lower() in JSON_A_IGNORER:
             continue
+        try:
+            d = json.loads(j.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        titre = d.get("title") if isinstance(d, dict) else None
+        if not titre:
+            continue
+        m = re.search(r"\((\d+)\)", j.name)
+        date = None
+        try:
+            date = float((d.get("photoTakenTime") or d.get("creationTime") or {}).get("timestamp"))
+        except (TypeError, ValueError):
+            pass
+        index[(titre.lower(), m.group(1) if m else None)] = {"date_json": date, "url": d.get("url")}
+    return index
+
+
+def infos_takeout(index, nom_fichier):
+    import re
+    m = re.match(r"^(.*)\((\d+)\)(\.[^.]+)$", nom_fichier)
+    if m:
+        base, n = m.group(1) + m.group(3), m.group(2)
+        return index.get((base.lower(), n)) or index.get((nom_fichier.lower(), None)) or {}
+    return index.get((nom_fichier.lower(), None)) or {}
+
+
+def lister_photos(dossier: Path):
+    """Associe RAW et JPG du même nom (une seule entrée par prise de vue).
+    Comprend aussi les exports Google Takeout (dates et liens Google Photos)."""
+    entrees = {}
+    fichiers = sorted(f for f in dossier.iterdir() if f.is_file())
+    takeout = index_takeout(dossier) if any(f.suffix.lower() == ".json" for f in fichiers) else {}
+    noms = {f.stem.lower() for f in fichiers}
+    for f in fichiers:
         ext = f.suffix.lower()
         if ext not in EXT_RAW | EXT_JPG:
             continue
+        sl = f.stem.lower()
+        modif = next((suf for suf in SUFFIXES_MODIFIE if sl.endswith(suf)), None)
+        if modif and sl[: -len(modif)] in noms:
+            continue  # version retouchée par Google Photos : c'est la même photo que l'original
         e = entrees.setdefault(f.stem.lower(), {"id": f.stem, "raw": None, "jpg": None})
+        if takeout:
+            t = infos_takeout(takeout, f.name)
+            if t.get("url"):
+                e["url_google"] = t["url"]
+            if t.get("date_json"):
+                e["date_json"] = t["date_json"]
         if ext in EXT_RAW:
             e["raw"] = str(f)
         else:
@@ -114,7 +172,8 @@ def lire_exif(chemin: str):
         except Exception:
             pass
     if infos["date"] is None:
-        infos["date"] = os.path.getmtime(chemin)
+        infos["date"] = os.path.getmtime(chemin)  # remplacé par la date Google si l'export en donne une
+        infos["date_fichier"] = True
     return infos
 
 
@@ -357,6 +416,8 @@ def analyser(entree, dossier_miniatures):
     mini = redimensionner(apercu, TAILLE_MINIATURE)
     nom_mini = entree["id"] + ".jpg"
     Image.fromarray(mini).save(os.path.join(dossier_miniatures, nom_mini), quality=90)
+    if exif.get("date_fichier") and entree.get("date_json"):
+        exif["date"] = entree["date_json"]  # export Google : la date du fichier est celle de l'export
     return {
         **entree,
         **{k: exif[k] for k in ("date", "marque", "modele", "iso", "vitesse", "ouverture", "focale")},
