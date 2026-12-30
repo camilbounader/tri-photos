@@ -231,6 +231,11 @@ def main():
         m = ia.ModeleIA()
         if m.esthetique is not None:
             ia.MARQUEUR_PRET.write_text("ok", encoding="utf-8")
+        import amelioration
+        try:
+            amelioration.telecharger()
+        except Exception as exc:
+            noter(f"  Modèle des fonds d'écran pas encore téléchargé ({exc}) : il le sera à la première utilisation.")
         noter(f"  Modèles prêts ({'carte graphique' if m.appareil == 'cuda' else 'processeur'}).")
     except Exception:
         noter("  ! Téléchargement ou chargement des modèles impossible :")

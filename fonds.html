@@ -1,0 +1,93 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Fonds d'écran · Tri Photos</title>
+<link rel="icon" href="data:,"><style>
+:root{--fond:#0e1318;--carte:#141b22;--carte2:#212c37;--txt:#eef2f4;--doux:#9aa8b3;--ligne:#2a3642;--accent:#3f9a6e;--soleil:#ffb27f;--rouge:#ff9a86;--titre:"Bahnschrift","Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--fond);color:var(--txt);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1200px;margin:auto;padding:24px 16px 80px}
+a{color:inherit} h1{font-size:30px;margin:0 0 4px;font-family:var(--titre);text-transform:uppercase;letter-spacing:.05em}
+h2{font-size:15px;margin:28px 0 8px;text-transform:uppercase;letter-spacing:.08em;color:var(--doux)}
+.info{color:var(--doux);margin:4px 0} .bloc{background:var(--carte);border:1px solid var(--ligne);border-radius:12px;padding:14px 16px;margin:8px 0}
+button,.btn,select,input{font:inherit;color:var(--txt);background:var(--fond);border:1px solid var(--ligne);border-radius:8px;padding:7px 12px}
+button,.btn{cursor:pointer;text-decoration:none;display:inline-block} button:disabled{opacity:.45;cursor:default}
+.p{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.l{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--txt);color:var(--fond);padding:9px 16px;border-radius:99px;font-weight:600;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+.toast.vu{opacity:1}
+.ecrans{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px} .ecrans .bloc{margin:0}
+.ecrans input[type=text]{width:120px}
+.album{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--ligne)} .album:last-child{border:0}
+.album span{min-width:0;overflow:hidden;text-overflow:ellipsis} .album small{color:var(--doux);margin-left:8px}
+#albums{max-height:340px;overflow:auto}
+.barre{height:8px;background:var(--fond);border-radius:99px;overflow:hidden;margin:10px 0} .barre i{display:block;height:100%;background:var(--accent)}
+.grille{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(170px,1fr))} .grille.pc{grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.f{position:relative;background:var(--carte);border:1px solid var(--ligne);border-radius:12px;overflow:hidden}
+.f img{width:100%;display:block;background:var(--carte2)} .f div{padding:8px 10px;font-size:12.5px;color:var(--doux)}
+.f button{position:absolute;right:8px;top:8px;background:rgba(14,19,24,.8);padding:4px 10px;font-size:13px}
+.f.ecarte img{opacity:.3}
+details{margin-top:14px;color:var(--doux)} summary{cursor:pointer}
+</style></head><body><main>
+<p style="margin:0 0 6px"><a href="/" style="color:var(--doux)">← Tri Photos</a></p>
+<h1>Fonds d'écran</h1><p class="info">Tes photos retenues, rognées à la taille de chaque écran et améliorées. Les originaux ne sont pas modifiés.</p>
+<h2>1. Tes écrans</h2><div class="ecrans">
+<div class="bloc"><label><input type="checkbox" id="t-tel" checked> <b>Téléphone</b></label>
+  <div class="l" style="margin-top:8px"><input type="text" id="e-tel" aria-label="Dimensions du téléphone"><button id="d-tel" hidden>Utiliser l'écran de ce téléphone</button></div>
+  <p class="info" id="n-tel">Ouvre cette page depuis ton téléphone (accueil, « Trier depuis le téléphone ») pour régler ses dimensions en un clic.</p></div>
+<div class="bloc"><label><input type="checkbox" id="t-pc" checked> <b>PC</b></label>
+  <div class="l" style="margin-top:8px"><input type="text" id="e-pc" aria-label="Dimensions de l'écran du PC"><button id="d-pc">Détecter l'écran de ce PC</button></div>
+  <p class="info">Largeur x hauteur, par exemple 2560x1440.</p></div></div>
+<h2>2. Les albums à utiliser</h2><div class="bloc" id="albums"></div>
+<div class="l"><button id="tous">Meilleures de tous les albums</button><button id="aucun">Aucun</button></div>
+<h2>3. Créer</h2><div class="bloc"><div id="etat"></div>
+<div class="l"><button class="p" id="go">Créer les fonds d'écran</button><button id="dossier">Ouvrir le dossier</button><a class="btn" href="/reglages">Réglages</a></div></div>
+<div id="fonds"></div></main><div class="toast" id="toast"></div>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const surTel=!['127.0.0.1','localhost'].includes(location.hostname);
+let E, choix=null, rendu='', suivi=null;
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('vu');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('vu'),3500);}
+async function post(u,c){const r=await fetch(u,{method:'POST',body:JSON.stringify(c||{})});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.erreur||'Erreur');return j;}
+const essai=f=>async(...a)=>{try{await f(...a);}catch(e){toast(e.message);}};
+async function charger(){
+  try{E=await(await fetch('/api/fonds')).json();}catch(e){clearTimeout(suivi);suivi=setTimeout(charger,4000);return;}
+  if(!choix){choix={};E.albums.forEach(a=>{choix[a.sid]=a.compte?.meilleure?'meilleure':'';});albums();}
+  for(const k of ['tel','pc'])if(document.activeElement!==$('#e-'+k))$('#e-'+k).value=E[k].join('x');
+  etat();fonds();
+  clearTimeout(suivi);suivi=setTimeout(charger,E.tache.etat==='en cours'?1500:8000);
+}
+function albums(){
+  $('#albums').innerHTML=E.albums.map(a=>`<div class="album"><span>${esc(a.nom)}<small>★ ${a.compte?.meilleure||0} · ✓ ${a.compte?.garder||0}</small></span>
+    <select data-sid="${a.sid}" aria-label="${esc(a.nom)}">${[['','Ne pas utiliser'],['meilleure','★ Meilleures'],['garder','★ + à garder']].map(([v,l])=>`<option value="${v}" ${choix[a.sid]===v?'selected':''}>${l}</option>`).join('')}</select></div>`).join('')||'<p class="info">Trie d\'abord un album depuis l\'accueil.</p>';
+}
+$('#albums').onchange=e=>{choix[e.target.dataset.sid]=e.target.value;};
+$('#tous').onclick=()=>{E.albums.forEach(a=>choix[a.sid]='meilleure');albums();};
+$('#aucun').onclick=()=>{E.albums.forEach(a=>choix[a.sid]='');albums();};
+function etat(){
+  const t=E.tache, occupe=t.etat==='en cours';let h='';
+  if(occupe)h=`<b>${esc(t.etape)}</b> ${t.total?`${t.fait}/${t.total}`:''} ${esc(t.message)}<div class="barre"><i style="width:${t.total?100*t.fait/t.total:0}%"></i></div>`;
+  else if(t.type==='fonds')h=`<p style="margin:0 0 10px${t.etat==='erreur'?';color:var(--rouge)':''}">${esc(t.message)}</p>`;
+  if(E.ia.verifie&&!E.ia.dispo)h+=`<p class="info" style="color:var(--soleil)">L'IA n'est pas installée sur ce PC : l'amélioration sera simple. Installe-la depuis l'accueil pour un meilleur résultat.</p>`;
+  else if(E.ia.verifie&&!E.ia.gpu)h+=`<p class="info">Pas de carte NVIDIA détectée : compte jusqu'à une ou deux minutes par photo à améliorer. Tu peux laisser tourner.</p>`;
+  $('#etat').innerHTML=h;$('#go').disabled=occupe;
+}
+function fonds(){
+  const cle=JSON.stringify([E.fonds,E.refus]);if(cle===rendu)return;rendu=cle;
+  $('#fonds').innerHTML=[['tel','Téléphone'],['pc','PC']].map(([k,l])=>{
+    const f=E.fonds.filter(x=>x.type===k).sort((a,b)=>a.ecarte-b.ecarte), r=E.refus.filter(x=>x.type===k);
+    if(!f.length&&!r.length)return '';
+    return `<h2>${l} · ${f.filter(x=>!x.ecarte).length}</h2><div class="grille ${k}">${f.map(x=>`<div class="f ${x.ecarte?'ecarte':''}"><a href="/fonds/image/${x.id}?v=${x.sig}" target="_blank"><img loading="lazy" style="aspect-ratio:${E[k].join('/')};object-fit:cover" src="/fonds/image/${x.id}?v=${x.sig}" alt="${esc(x.photo)}"></a>
+      <button data-id="${x.id}" data-oui="${x.ecarte?'':1}">${x.ecarte?'Remettre':'✕ Retirer'}</button>
+      <div>${esc(x.album)}<br>${x.corrections?.length?(x.ia?'IA : ':'Corrigé : ')+esc(x.corrections.join(', ')):'Déjà nette, non modifiée par l\'IA'}${x.bonne_orientation?'':' · autre orientation'}</div></div>`).join('')}</div>
+      ${r.length?`<details><summary>${r.length} photos non utilisées pour cet écran</summary>${r.map(x=>`<div>${esc(x.photo)} (${esc(x.album)}) : ${esc(x.refus)}</div>`).join('')}</details>`:''}`;}).join('');
+}
+$('#fonds').addEventListener('click',essai(async e=>{const b=e.target.closest('button[data-id]');if(!b)return;await post('/api/fonds/ecarter',{id:b.dataset.id,oui:!!b.dataset.oui});await charger();}));
+const regler=(cle,valeur)=>essai(async()=>{const r=await post('/api/fonds/ecran',{cle,valeur:typeof valeur==='function'?valeur():valeur});$('#e-'+cle).value=r.ecran.join('x');toast('Écran réglé : '+r.ecran.join(' x '));})();
+for(const k of ['tel','pc'])$('#e-'+k).onchange=()=>regler(k,()=>$('#e-'+k).value.trim());
+$('#d-pc').onclick=()=>regler('pc');
+$('#d-tel').onclick=()=>regler('tel',()=>[screen.width,screen.height].map(v=>Math.round(v*devicePixelRatio)).join('x'));
+if(surTel){$('#d-tel').hidden=false;$('#n-tel').hidden=true;$('#d-pc').hidden=true;$('#dossier').hidden=true;}
+$('#go').onclick=essai(async()=>{const a={};for(const s in choix)if(choix[s])a[s]=choix[s];await post('/api/fonds',{albums:a,types:['tel','pc'].filter(k=>$('#t-'+k).checked)});await charger();});
+$('#dossier').onclick=essai(()=>post('/api/fonds/dossier'));
+charger();
+</script></body></html>

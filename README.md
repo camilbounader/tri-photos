@@ -11,7 +11,9 @@ aucune photo n'est envoyée sur internet, et ça marche hors connexion une fois 
 - Photos couchées **redressées automatiquement** quand l'appareil n'a pas noté l'orientation, et boutons ⟲ ⟳ (touche **P**)
 - **Sélection multiple** (clic, Maj+clic, tout un moment) puis **Envoyer sur Google Photos** : un dossier avec seulement ces photos, et Google Photos s'ouvre pour les y glisser
 - Export : meilleures en **RAW original + JPEG retouché**, fonds d'écran PC et téléphone, Instagram, et un dossier prêt pour **Google Photos** avec seulement les photos gardées
-- Lit les RAW Nikon (NEF), Canon, Sony, Fuji, Olympus, Panasonic, DNG, et les JPEG
+- Lit les RAW Nikon (NEF), Canon, Sony, Fuji, Olympus, Panasonic, DNG, et les JPEG, PNG, WebP et HEIC
+- **Export Google Photos** : lit les archives Google Takeout sans les décompresser et range les photos par album ; repère aussi les captures d'écran et les copies de moins bonne qualité
+- **Fonds d'écran** téléphone et PC : meilleures photos rognées à la taille de l'écran, grain et léger flou corrigés par une IA locale (Real-ESRGAN)
 
 ## Installer (Windows, sans droits administrateur)
 
@@ -39,6 +41,18 @@ Relancer la même ligne répare ou réinstalle l'appli.
 - **Réglages** : sévérité du tri, variété de la sélection, retouche, formats. Pour avoir les mêmes réglages sur deux PC, choisis un dossier Google Drive partagé comme « dossier de partage des réglages ».
 
 Les mises à jour s'installent toutes seules au lancement quand il y a internet.
+
+## Trier Google Photos et faire des fonds d'écran
+
+1. Sur [takeout.google.com](https://takeout.google.com), exporte Google Photos en `.zip` et télécharge toutes les archives dans un même dossier, sans les décompresser.
+2. Accueil, **Export Google Photos…** : choisis ce dossier. Les albums sont copiés dans `Albums Google Photos`, à côté des archives (prévois autant de place libre que la taille de l'export). Si une archive manque, ajoute-la et relance : ce qui est fait n'est pas refait.
+3. Ouvre chaque album et valide les suggestions.
+4. **Fonds d'écran** : règle tes écrans, choisis les albums, puis « Créer ». « Retirer » range un fond dans `Écartés`.
+5. **Suppressions** : un lien direct vers chaque photo à supprimer en ligne, à faire à la main (Google ne permet pas aux applis de supprimer).
+
+## Tests
+
+`python -m unittest discover tests`
 
 ## Désinstaller
 

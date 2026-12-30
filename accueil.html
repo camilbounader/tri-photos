@@ -154,6 +154,8 @@ footer .signature{color:var(--faible);font-size:12.5px;font-family:var(--titre);
     <div class="etat-appli">
       <div class="puces" id="puces"></div>
       <div class="raccourcis-haut">
+        <a class="btn" href="/fonds"><svg><use href="#i-tel"/></svg>Fonds d'écran</a>
+        <a class="btn" href="/suppressions">Suppressions</a>
         <a class="btn" href="/reglages"><svg><use href="#i-reglages"/></svg>Réglages</a>
         <a class="btn" href="/diagnostic" title="En cas de problème"><svg><use href="#i-aide"/></svg>Diagnostic</a>
       </div>
@@ -182,10 +184,11 @@ footer .signature{color:var(--faible);font-size:12.5px;font-family:var(--titre);
     <div class="bloc nouvelle">
       <div class="texte">
         <h3>Un dossier de photos à trier ?</h3>
-        <div class="note" style="margin-top:2px">RAW (NEF, CR3, ARW…) et/ou JPEG, d'un ou plusieurs appareils. Tes fichiers ne sont jamais modifiés. Tu peux aussi glisser un dossier sur l'icône du bureau.</div>
+        <div class="note" style="margin-top:2px">RAW (NEF, CR3, ARW…) et/ou JPEG, d'un ou plusieurs appareils. Tes fichiers ne sont jamais modifiés. Tu peux aussi glisser un dossier sur l'icône du bureau.<br>Pour un export Google Takeout, choisis le dossier où sont les fichiers takeout-….zip, sans les décompresser : chaque album devient une sortie.</div>
       </div>
       <div class="ligne">
         <button class="btn principal grand" id="b-ouvrir"><svg><use href="#i-dossier"/></svg>Choisir un dossier…</button>
+        <button class="btn grand" id="b-takeout" title="Dossier qui contient les fichiers takeout-….zip">Export Google Photos…</button>
         <button class="lien" id="b-chemin">ou coller un chemin</button>
       </div>
       <div class="ligne chemin" id="ligne-chemin">
@@ -246,7 +249,7 @@ function rendre(){
   const occupe = t.etat==='en cours';
   if(t.etat==='en cours' || t.etat==='termine' || t.etat==='erreur'){
     const pc = t.total ? Math.round(100*t.fait/t.total) : 0;
-    const titre = t.etat==='erreur' ? 'Problème' : t.etat==='termine' ? 'Prêt à trier' : (t.type==='import' ? 'Import de la carte' : 'Analyse en cours');
+    const titre = t.etat==='erreur' ? 'Problème' : t.etat==='termine' ? (t.type==='fonds' ? 'Terminé' : 'Prêt à trier') : ({import:'Import de la carte', takeout:'Import et analyse', fonds:'Création'}[t.type] || 'Analyse en cours');
     h = section('En cours') + `<div class="bloc tache ${t.etat==='erreur'?'erreur':''}"><h3>${esc(titre)} — ${esc(t.nom||'')}</h3>`;
     if(t.etat==='en cours'){
       h += `<div class="note" style="color:var(--txt)">${esc(t.etape)} ${t.total?`· ${t.fait}/${t.total}`:''} ${esc(t.message||'')}</div>
@@ -254,12 +257,12 @@ function rendre(){
         <div class="note">Tu peux laisser tourner : l'analyse continue même si tu fermes cet onglet.</div>`;
     } else if(t.etat==='termine'){
       h += `<div class="note" style="color:var(--txt)">${esc(t.message)}</div>
-        <div class="ligne" style="margin-top:12px"><a class="btn principal" href="/s/${t.sid}/">Ouvrir le tri →</a></div>`;
+        ${t.sid || t.type==='fonds' ? `<div class="ligne" style="margin-top:12px"><a class="btn principal" href="${t.sid?`/s/${t.sid}/`:'/fonds'}">${t.sid?'Ouvrir le tri →':'Voir les fonds d\'écran →'}</a></div>` : ''}`;
     } else {
       h += `<div class="note" style="color:var(--txt)">${esc(t.message)}</div>`;
     }
     h += '</div>';
-    if(t.etat==='termine' && attenteSid===t.sid){ attenteSid=null; location.href=`/s/${t.sid}/`; }
+    if(t.etat==='termine' && attenteSid && attenteSid===t.sid){ attenteSid=null; location.href=`/s/${t.sid}/`; }
   }
   $('#zone-tache').innerHTML = h;
 
@@ -307,7 +310,7 @@ function rendre(){
     sd += '</div></div>';
   }
   if(document.activeElement?.dataset?.nomSd === undefined) $('#zone-sd').innerHTML = sd;
-  $('#b-ouvrir').disabled = occupe; $('#b-chemin-go').disabled = occupe;
+  $('#b-ouvrir').disabled = occupe; $('#b-takeout').disabled = occupe; $('#b-chemin-go').disabled = occupe;
 
   // Carnet de sorties
   $('#nb-sorties').textContent = D.sorties.length ? `${D.sorties.length} sortie${D.sorties.length>1?'s':''}` : '';
@@ -342,15 +345,16 @@ function rendre(){
   }).join('') + '</div>';
 }
 
-async function ouvrir(chemin){
+async function ouvrir(chemin, takeout){
   try{
-    const r = await post('/api/ouvrir', {chemin});
+    const r = await post('/api/ouvrir', {chemin, takeout});
     if(r.annule) return;
     if(r.deja){ location.href = `/s/${r.sid}/`; return; }
     attenteSid = r.sid; charger();
   }catch(e){ toast(e.message); }
 }
 $('#b-ouvrir').onclick = () => ouvrir('');
+$('#b-takeout').onclick = () => ouvrir('', true);
 $('#b-chemin').onclick = () => { $('#ligne-chemin').classList.toggle('vu'); $('#chemin').focus(); };
 $('#b-chemin-go').onclick = () => { const c=$('#chemin').value.trim(); if(c) ouvrir(c); };
 $('#chemin').onkeydown = e => { if(e.key==='Enter') $('#b-chemin-go').click(); };

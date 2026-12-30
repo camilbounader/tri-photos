@@ -8,6 +8,7 @@ en ligne) qui affiche l'appli dans le navigateur.
 - Réglages, accès depuis le téléphone (même Wi-Fi), analyse en arrière-plan.
 """
 
+import glob
 import hashlib
 import io
 import platform
@@ -33,10 +34,12 @@ from PIL import Image
 import analyse
 import config_tri
 import developpement
+import fonds_ecran
+import takeout
 
 DOSSIER_OUTIL = Path(__file__).resolve().parent
 STATUTS = ("meilleure", "garder", "supprimer")
-EXT_PHOTOS = analyse.EXT_RAW | analyse.EXT_JPG
+EXT_PHOTOS = analyse.EXT_RAW | analyse.EXT_IMG
 PORT_TELEPHONE = 8766
 
 
@@ -54,6 +57,23 @@ def sid_de(dossier) -> str:
 def lire_json(chemin: Path, defaut):
     try:
         return json.loads(chemin.read_text(encoding="utf-8"))
+    except Exception:
+        return defaut
+
+
+_CACHE_JSON = {}
+
+
+def lire_json_cache(chemin: Path, defaut):
+    """Comme lire_json, sans relire un fichier inchangé (l'accueil se rafraîchit sans cesse).
+    Le résultat est partagé : ne pas le modifier."""
+    try:
+        st = chemin.stat()
+        cle = (st.st_mtime_ns, st.st_size)
+        connu = _CACHE_JSON.get(str(chemin))
+        if connu is None or connu[0] != cle:
+            connu = _CACHE_JSON[str(chemin)] = (cle, json.loads(chemin.read_text(encoding="utf-8")))
+        return connu[1]
     except Exception:
         return defaut
 
@@ -86,7 +106,7 @@ def diagnostic():
     import importlib
     infos = {"Tri Photos": version(), "Python": f"{platform.python_version()} ({sys.executable})",
              "Windows": platform.platform(), "Dossier des données": str(config_tri.DONNEES)}
-    for mod in ("numpy", "cv2", "PIL", "rawpy", "exifread", "torch", "open_clip"):
+    for mod in ("numpy", "cv2", "PIL", "rawpy", "exifread", "pillow_heif", "torch", "open_clip"):
         try:
             m = importlib.import_module(mod)
             infos[mod] = getattr(m, "__version__", "ok")
@@ -135,6 +155,26 @@ def diagnostic_orientation(nb=25):
     return lignes
 
 
+def ecran_du_pc():
+    """Définition réelle de l'écran principal (« 2560x1440 »), sans l'effet du zoom de Windows."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class DEVMODE(ctypes.Structure):
+        _fields_ = [("nom", wintypes.WCHAR * 32), ("versions", wintypes.WORD * 2), ("taille", wintypes.WORD),
+                    ("extra", wintypes.WORD), ("champs", wintypes.DWORD), ("union", ctypes.c_byte * 16),
+                    ("divers", ctypes.c_short * 5), ("forme", wintypes.WCHAR * 32), ("dpi", wintypes.WORD),
+                    ("bits", wintypes.DWORD), ("largeur", wintypes.DWORD), ("hauteur", wintypes.DWORD),
+                    ("reste", ctypes.c_byte * 64)]
+    m = DEVMODE()
+    m.taille = 220
+    if not ctypes.windll.user32.EnumDisplaySettingsW(None, -1, ctypes.byref(m)) or not m.largeur:
+        return None
+    return f"{m.largeur}x{m.hauteur}"
+
+
 def ouvrir_dossier(chemin: Path):
     try:
         if os.name == "nt":
@@ -170,6 +210,7 @@ class Session:
         self.lin_cache = OrderedDict()  # images RAW développées en mémoire pour l'outil « Retoucher »
         self.copies = {}  # copies JPEG retouchées : pid -> état
         self.actif = True
+        self.prechauffee = False
         # identifiant de l'analyse (change à chaque réanalyse)
         self.jeton = hashlib.sha1(str(self.analyse.get("date_analyse", "")).encode()).hexdigest()[:6]
         (self.sortie / "cache" / "original").mkdir(parents=True, exist_ok=True)
@@ -186,7 +227,7 @@ class Session:
 
     def oublier_rendus(self, pid):
         for type_ in ("original", "retouche"):
-            for f in (self.sortie / "cache" / type_).glob(f"{pid}_r*.jpg"):
+            for f in (self.sortie / "cache" / type_).glob(f"{glob.escape(pid)}_r*.jpg"):
                 f.unlink(missing_ok=True)
         self.lin_cache.pop(pid, None)
 
@@ -247,7 +288,7 @@ class Session:
         else:
             self.recup.pop(pid, None)
         ecrire_json(self.fichier_recup, self.recup)
-        for f in (self.sortie / "cache" / "retouche").glob(f"{pid}_r*.jpg"):
+        for f in (self.sortie / "cache" / "retouche").glob(f"{glob.escape(pid)}_r*.jpg"):
             f.unlink(missing_ok=True)
 
     def enregistrer_copie(self, pid):
@@ -642,8 +683,8 @@ class Appli:
             d = Path(s["dossier"])
             info = dict(s, present=(d / "_TRI" / "analyse.json").exists())
             if info["present"]:
-                a = lire_json(d / "_TRI" / "analyse.json", {})
-                dec = lire_json(d / "_TRI" / "decisions.json", {})
+                a = lire_json_cache(d / "_TRI" / "analyse.json", {})
+                dec = lire_json_cache(d / "_TRI" / "decisions.json", {})
                 photos = a.get("photos", [])
                 info["n_photos"] = len(photos)
                 info["mode_ia"] = a.get("mode_ia")
@@ -668,14 +709,17 @@ class Appli:
         if ancienne_session:
             ancienne_session.actif = False
 
-    def session(self, sid) -> Session:
+    def session(self, sid, prechauffer=True) -> Session:
         if sid not in self.sessions:
             s = next((x for x in self.biblio() if x["sid"] == sid), None)
             if s is None:
                 raise KeyError("sortie inconnue")
             self.sessions[sid] = Session(Path(s["dossier"]))
-            threading.Thread(target=self.sessions[sid].prechauffer, daemon=True).start()
-        return self.sessions[sid]
+        s = self.sessions[sid]
+        if prechauffer and not s.prechauffee:
+            s.prechauffee = True
+            threading.Thread(target=s.prechauffer, daemon=True).start()
+        return s
 
     # --- Tâches de fond (import, analyse) ------------------------------------------
     def occupe(self):
@@ -707,43 +751,8 @@ class Appli:
         return actuelles | deplacees == {p["id"] for p in a.get("photos", [])}
 
     def _analyser(self, dossier: Path, reanalyser):
-        sid = sid_de(dossier)
         try:
-            ancienne_session = self.sessions.pop(sid, None)
-            if ancienne_session:
-                ancienne_session.actif = False
-            sortie = dossier / "_TRI"
-            sortie.mkdir(exist_ok=True)
-            # On garde les choix faits à la main ; les autres suivront les nouvelles suggestions
-            ancienne = lire_json(sortie / "analyse.json", {})
-            anciennes_dec = lire_json(sortie / "decisions.json", {})
-            defaut = {p["id"]: {"meilleure": "meilleure", "rejet": "supprimer"}.get(p.get("suggestion"), "garder")
-                      for p in ancienne.get("photos", [])}
-            manuelles = {pid: d for pid, d in anciennes_dec.items() if d in STATUTS and d != defaut.get(pid)}
-            rot_manuelles = {p["id"]: p.get("rotation", 0) for p in ancienne.get("photos", [])
-                             if p.get("rotation", 0) != p.get("rotation_auto", 0)}
-            shutil.rmtree(sortie / "cache", ignore_errors=True)
-            resultat = analyse.lancer(dossier, sortie, max(1, (os.cpu_count() or 2) - 1),
-                                      progres=self._progres)
-            if resultat is None:
-                raise RuntimeError("Aucune photo lisible dans ce dossier.")
-            ids = {p["id"] for p in resultat["photos"]}
-            ecrire_json(sortie / "decisions.json", {k: v for k, v in manuelles.items() if k in ids})
-            if rot_manuelles:  # rotations faites à la main : on les réapplique
-                for p in resultat["photos"]:
-                    if p["id"] not in rot_manuelles:
-                        continue
-                    delta = (rot_manuelles[p["id"]] - p.get("rotation", 0)) % 360
-                    if delta:
-                        mini = sortie / "miniatures" / p["miniature"]
-                        with Image.open(mini) as im:
-                            im.rotate(-delta, expand=True).save(mini, quality=90)
-                        if delta in (90, 270):
-                            p["largeur"], p["hauteur"] = p["hauteur"], p["largeur"]
-                        p["rotation"] = rot_manuelles[p["id"]]
-                        p["badges"] = [b for b in p.get("badges", []) if b != "redressée automatiquement"]
-                ecrire_json(sortie / "analyse.json", resultat)
-            self.ajouter_biblio(dossier)
+            resultat = self._analyser_dossier(dossier)
             self.tache.update(etat="termine", etape="Terminé",
                               message=f"{resultat['nb_meilleures']} meilleures proposées sur "
                                       f"{len(resultat['photos'])} photos.")
@@ -751,6 +760,150 @@ class Appli:
             traceback.print_exc()
             noter_erreur("Tâche de fond\n" + traceback.format_exc())
             self.tache.update(etat="erreur", message=str(exc))
+
+    def _analyser_dossier(self, dossier: Path):
+        sid = sid_de(dossier)
+        ancienne_session = self.sessions.pop(sid, None)
+        if ancienne_session:
+            ancienne_session.actif = False
+        sortie = dossier / "_TRI"
+        sortie.mkdir(exist_ok=True)
+        # On garde les choix faits à la main ; les autres suivront les nouvelles suggestions
+        ancienne = lire_json(sortie / "analyse.json", {})
+        anciennes_dec = lire_json(sortie / "decisions.json", {})
+        defaut = {p["id"]: {"meilleure": "meilleure", "rejet": "supprimer"}.get(p.get("suggestion"), "garder")
+                  for p in ancienne.get("photos", [])}
+        manuelles = {pid: d for pid, d in anciennes_dec.items() if d in STATUTS and d != defaut.get(pid)}
+        rot_manuelles = {p["id"]: p.get("rotation", 0) for p in ancienne.get("photos", [])
+                         if p.get("rotation", 0) != p.get("rotation_auto", 0)}
+        shutil.rmtree(sortie / "cache", ignore_errors=True)
+        resultat = analyse.lancer(dossier, sortie, max(1, (os.cpu_count() or 2) - 1),
+                                  progres=self._progres)
+        if resultat is None:
+            raise RuntimeError("Aucune photo lisible dans ce dossier.")
+        ids = {p["id"] for p in resultat["photos"]}
+        ecrire_json(sortie / "decisions.json", {k: v for k, v in manuelles.items() if k in ids})
+        if rot_manuelles:  # rotations faites à la main : on les réapplique
+            for p in resultat["photos"]:
+                if p["id"] not in rot_manuelles:
+                    continue
+                delta = (rot_manuelles[p["id"]] - p.get("rotation", 0)) % 360
+                if delta:
+                    mini = sortie / "miniatures" / p["miniature"]
+                    with Image.open(mini) as im:
+                        im.rotate(-delta, expand=True).save(mini, quality=90)
+                    if delta in (90, 270):
+                        p["largeur"], p["hauteur"] = p["hauteur"], p["largeur"]
+                    p["rotation"] = rot_manuelles[p["id"]]
+                    p["badges"] = [b for b in p.get("badges", []) if b != "redressée automatiquement"]
+            ecrire_json(sortie / "analyse.json", resultat)
+        self.ajouter_biblio(dossier)
+        return resultat
+
+    # --- Export Google Photos (Takeout) ----------------------------------------------
+    def lancer_takeout(self, dossier: Path):
+        if self.occupe():
+            raise RuntimeError("Une autre tâche est en cours, attends qu'elle se termine.")
+        self.tache = {"etat": "en cours", "type": "takeout", "sid": None, "nom": "Export Google Photos",
+                      "etape": "Préparation", "fait": 0, "total": 0, "message": "", "debut": time.time()}
+        threading.Thread(target=self._takeout, args=(dossier,), daemon=True).start()
+        return {"sid": None, "deja": False, "takeout": True}
+
+    def _takeout(self, dossier: Path):
+        try:
+            r = takeout.importer(dossier, EXT_PHOTOS, self._progres)
+            echecs = []
+            for k, album in enumerate(r["albums"], 1):
+                self.tache["nom"] = f"{album.name} (album {k}/{len(r['albums'])})"
+                if (album / "_TRI" / "analyse.json").exists() and self._analyse_a_jour(album):
+                    self.ajouter_biblio(album)
+                    continue
+                try:
+                    self._analyser_dossier(album)
+                except Exception as exc:  # un album illisible n'arrête pas les autres
+                    noter_erreur(f"Album {album.name}\n{traceback.format_exc()}")
+                    echecs.append(f"{album.name} ({exc})")
+            msg = f"{r['photos']} photos dans {len(r['albums'])} albums, prêts à trier ci-dessous."
+            if r["doublons"]:
+                msg += f" {r['doublons']} copies exactes ignorées (déjà dans un album)."
+            if r["videos"]:
+                msg += f" {r['videos']} vidéos laissées dans l'export."
+            if r["manquantes"]:
+                msg += " Attention, archives absentes : " + ", ".join(r["manquantes"][:5]) + "."
+            if echecs:
+                msg += " Albums non analysés : " + ", ".join(echecs[:5]) + "."
+            self.tache.update(etat="termine", etape="Terminé", nom="Export Google Photos", message=msg)
+        except Exception as exc:
+            traceback.print_exc()
+            noter_erreur("Export Google\n" + traceback.format_exc())
+            self.tache.update(etat="erreur", message=str(exc))
+
+    # --- Suppressions à faire en ligne ---------------------------------------------------
+    def suppressions(self):
+        """Photos marquées « à supprimer », avec leur lien direct vers Google Photos quand il est connu."""
+        res = []
+        for s in self.sorties():
+            d = Path(s["dossier"]) / "_TRI"
+            if not s["present"] or not (d / "google.json").exists():
+                continue
+            liens, dec = lire_json_cache(d / "google.json", {}), lire_json_cache(d / "decisions.json", {})
+            photos = []
+            for p in lire_json_cache(d / "analyse.json", {}).get("photos", []):
+                if (dec.get(p["id"]) or ("supprimer" if p["suggestion"] == "rejet" else "")) != "supprimer":
+                    continue
+                for nom in (Path(f).name for f in (p.get("raw"), p.get("jpg")) if f):
+                    photos.append({"id": p["id"], "nom": nom, "url": liens.get(nom, {}).get("url", ""),
+                                   "raison": ", ".join(p.get("rejets") or []) or "ton choix"})
+            if photos:
+                res.append({"sid": s["sid"], "nom": s["nom"], "vu": (d / "vu").exists(), "photos": photos})
+        return res
+
+    # --- Fonds d'écran -----------------------------------------------------------------
+    def etat_fonds(self):
+        racine = fonds_ecran.dossier_fonds()
+        index = fonds_ecran.lire_index(racine)
+        return {"tel": fonds_ecran.ecran("tel"), "pc": fonds_ecran.ecran("pc"), "dossier": str(racine),
+                "ia": self.etat_ia, "tache": self.tache,
+                "albums": [{k: s.get(k) for k in ("sid", "nom", "date", "compte")}
+                           for s in self.sorties() if s["present"]],
+                "fonds": [dict(e, id=i) for i, e in index.items() if e.get("fichier")],
+                "refus": [{k: e[k] for k in ("type", "photo", "album", "refus")}
+                          for e in index.values() if e.get("refus")]}
+
+    def lancer_fonds(self, albums: dict, types):
+        """albums : {sid: "meilleure" ou "garder" (meilleures + à garder)}."""
+        if self.occupe():
+            raise RuntimeError("Une autre tâche est en cours, attends qu'elle se termine.")
+        types = [t for t in ("tel", "pc") if t in types]
+        photos = []
+        for sid, niveau in albums.items():
+            s = self.session(sid, prechauffer=False)
+            voulus = ("meilleure", "garder") if niveau == "garder" else ("meilleure",)
+            photos += [(sid, s.dossier.name, s.photo(pid)) for pid, d in s.decisions.items()
+                       if d in voulus and any(f and os.path.exists(f)
+                                              for f in (s.photos[pid].get("raw"), s.photos[pid].get("jpg")))]
+        if not photos or not types:
+            raise ValueError("Choisis au moins un album qui contient des photos retenues, et un écran.")
+        self.tache = {"etat": "en cours", "type": "fonds", "sid": None, "nom": "Fonds d'écran",
+                      "etape": "Préparation", "fait": 0, "total": 0, "message": "", "debut": time.time()}
+
+        def travail():
+            try:
+                b = fonds_ecran.creer(photos, types, self._progres)
+                msg = f"{b['tel']} fonds de téléphone et {b['pc']} fonds de PC créés."
+                if b["deja"]:
+                    msg += f" {b['deja']} étaient déjà faits."
+                if not b["ia"]:
+                    msg += " Sans IA : amélioration simple seulement."
+                if b["erreurs"]:
+                    noter_erreur("Fonds d'écran\n" + "\n".join(b["erreurs"]))
+                    msg += f" {len(b['erreurs'])} erreur(s) : " + " ; ".join(b["erreurs"][:3])
+                self.tache.update(etat="termine", etape="Terminé", message=msg)
+            except Exception as exc:
+                traceback.print_exc()
+                noter_erreur("Fonds d'écran\n" + traceback.format_exc())
+                self.tache.update(etat="erreur", message=str(exc))
+        threading.Thread(target=travail, daemon=True).start()
 
     def lancer_import(self, racine: str, nom: str, analyser_ensuite=True):
         if self.occupe():
@@ -900,6 +1053,16 @@ def creer_gestionnaire(appli: Appli):
                     return self._page("reglages.html")
                 if chemin == "/diagnostic":
                     return self._page("diagnostic.html")
+                if chemin == "/fonds":
+                    return self._page("fonds.html", cookie)
+                if chemin == "/suppressions":
+                    return self._page("suppressions.html", cookie)
+                if chemin == "/api/fonds":
+                    return self._json(appli.etat_fonds())
+                if chemin == "/api/suppressions":
+                    return self._json(appli.suppressions())
+                if chemin.startswith("/fonds/image/"):
+                    return self._image(fonds_ecran.chemin(chemin.rsplit("/", 1)[1]))
                 if chemin == "/api/diagnostic":
                     return self._json(diagnostic())
                 if chemin == "/api/ping":
@@ -940,7 +1103,7 @@ def creer_gestionnaire(appli: Appli):
             if reste == "":
                 if not chemin.endswith("/"):
                     return self._envoyer(301, b"", "text/plain", entetes={"Location": f"/s/{sid}/"})
-                appli.session(sid)
+                (appli.session(sid).sortie / "vu").touch()  # album ouvert : ses suppressions ont pu être vérifiées
                 return self._page("interface.html", cookie)
             s = appli.session(sid)
             if reste == "donnees":
@@ -1008,8 +1171,35 @@ def creer_gestionnaire(appli: Appli):
                         dossier = choisir_dossier_dialogue()
                         if not dossier:
                             return self._json({"annule": True})
-                    return self._json(appli.lancer_analyse(Path(dossier).expanduser().resolve(),
+                    dossier = Path(dossier).expanduser().resolve()
+                    if dossier.is_dir() and takeout.est_export(dossier):
+                        return self._json(appli.lancer_takeout(dossier))
+                    if corps.get("takeout"):
+                        raise ValueError("Pas d'export Google dans ce dossier : il doit contenir les fichiers takeout-….zip.")
+                    return self._json(appli.lancer_analyse(dossier,
                                                            bool(corps.get("reanalyser"))))
+                if chemin == "/api/fonds":
+                    appli.lancer_fonds(corps.get("albums") or {}, corps.get("types") or [])
+                    return self._json({"ok": True})
+                if chemin == "/api/fonds/ecran":
+                    cle = corps.get("cle")
+                    if cle not in ("tel", "pc"):
+                        raise ValueError("écran inconnu")
+                    valeur = corps.get("valeur") or (ecran_du_pc() if cle == "pc" else None)
+                    if not valeur:
+                        raise ValueError("Écran non reconnu : tape ses dimensions, par exemple 2560x1440.")
+                    config_tri.sauver_config_locale(**{f"ecran_{cle}": fonds_ecran.verifier_ecran(valeur)})
+                    return self._json({"ecran": fonds_ecran.ecran(cle)})
+                if chemin == "/api/fonds/ecarter":
+                    if appli.occupe():
+                        raise RuntimeError("Attends la fin de la création des fonds d'écran.")
+                    fonds_ecran.ecarter(corps["id"], bool(corps.get("oui", True)))
+                    return self._json({"ok": True})
+                if chemin == "/api/fonds/dossier":
+                    d = fonds_ecran.dossier_fonds()
+                    d.mkdir(parents=True, exist_ok=True)
+                    ouvrir_dossier(d)
+                    return self._json({"ok": True})
                 if chemin == "/api/reanalyser":
                     s = next(x for x in appli.biblio() if x["sid"] == corps.get("sid"))
                     return self._json(appli.lancer_analyse(Path(s["dossier"]), reanalyser=True))

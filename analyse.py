@@ -4,16 +4,19 @@ Analyse d'une sortie photo : mesures, diagnostic, regroupement, notation,
 sélection variée. Résultat enregistré dans _TRI/analyse.json.
 """
 
+import io
 import json
 import math
 import os
+import re
+import unicodedata
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageCms, ImageOps
 
 import config_tri
 
@@ -27,6 +30,13 @@ try:
 except ImportError:
     exifread = None
 
+try:
+    import pillow_heif  # photos HEIC des iPhone
+    pillow_heif.register_heif_opener()
+    EXT_HEIC = {".heic", ".heif"}
+except ImportError:
+    EXT_HEIC = set()
+
 CONFIG, INFOS_REGLAGES = config_tri.charger()
 
 
@@ -38,6 +48,7 @@ def recharger_reglages():
 EXT_RAW = {".nef", ".nrw", ".cr2", ".cr3", ".crw", ".arw", ".srf", ".sr2", ".raf",
            ".orf", ".rw2", ".pef", ".srw", ".rwl", ".dng", ".3fr", ".iiq"}
 EXT_JPG = {".jpg", ".jpeg"}
+EXT_IMG = EXT_JPG | {".png", ".webp"} | EXT_HEIC  # tout ce qui n'est pas du RAW (clé « jpg » des photos)
 TAILLE_APERCU = 1200    # côté long pour les mesures
 TAILLE_MINIATURE = 640  # côté long des vignettes de la grille (et pour l'IA)
 VERSION_ANALYSE = 7
@@ -53,9 +64,12 @@ def lister_photos(dossier: Path):
         if not f.is_file():
             continue
         ext = f.suffix.lower()
-        if ext not in EXT_RAW | EXT_JPG:
+        if ext not in EXT_RAW | EXT_IMG:
             continue
-        e = entrees.setdefault(f.stem.lower(), {"id": f.stem, "raw": None, "jpg": None})
+        cle, id_ = f.stem.lower(), f.stem
+        if ext not in EXT_RAW and (entrees.get(cle) or {}).get("jpg"):
+            cle, id_ = f.name.lower(), f.name  # IMG_1.jpg et IMG_1.png : deux images différentes
+        e = entrees.setdefault(cle, {"id": id_, "raw": None, "jpg": None})
         if ext in EXT_RAW:
             e["raw"] = str(f)
         else:
@@ -73,7 +87,7 @@ def lister_photos(dossier: Path):
 
 def lire_exif(chemin: str):
     infos = {"date": None, "orientation": 1, "marque": "", "modele": "", "iso": None,
-             "vitesse": "", "ouverture": "", "focale": ""}
+             "vitesse": "", "ouverture": "", "focale": "", "capture": False}
     if exifread is not None:
         try:
             with open(chemin, "rb") as fh:
@@ -87,6 +101,7 @@ def lire_exif(chemin: str):
             o = tags.get("Image Orientation")
             if o is not None and o.values:
                 infos["orientation"] = int(o.values[0])
+            infos["capture"] = "screenshot" in str(tags.get("EXIF UserComment", "")).lower()  # iPhone
             infos["marque"] = str(tags.get("Image Make", "")).strip()
             infos["modele"] = str(tags.get("Image Model", "")).strip()
             if tags.get("EXIF ISOSpeedRatings"):
@@ -184,6 +199,22 @@ def charger_apercu(entree, orientation_exif):
     return redimensionner(img, TAILLE_APERCU), stats_capteur, orientation
 
 
+def ouvrir_rgb(chemin) -> np.ndarray:
+    """Image (JPEG, PNG, HEIC…) à l'endroit et en couleurs sRGB. Les téléphones enregistrent souvent
+    en Display P3 : sans conversion, les couleurs des copies seraient plus ternes que l'original."""
+    with Image.open(chemin) as im:
+        icc = im.info.get("icc_profile")
+        im = ImageOps.exif_transpose(im)
+        im = im.convert("RGB")
+        if icc:
+            try:
+                im = ImageCms.profileToProfile(im, ImageCms.ImageCmsProfile(io.BytesIO(icc)),
+                                               ImageCms.createProfile("sRGB"))
+            except Exception:
+                pass  # profil abîmé ou d'un autre type : on garde les couleurs telles quelles
+        return np.asarray(im)
+
+
 def tourner(img: np.ndarray, degres: int) -> np.ndarray:
     """Rotation dans le sens des aiguilles d'une montre (0, 90, 180, 270)."""
     degres %= 360
@@ -227,7 +258,7 @@ def preparer_visages():
         return False
 
 
-def nombre_visages(gris: np.ndarray) -> int:
+def liste_visages(gris: np.ndarray) -> list:
     if "c" not in _DETECTEUR:
         try:
             f = fichier_visages()
@@ -237,12 +268,16 @@ def nombre_visages(gris: np.ndarray) -> int:
             _DETECTEUR["c"] = None
     c = _DETECTEUR["c"]
     if c is None:
-        return 0
+        return []
     t = max(24, int(min(gris.shape) * 0.05))
     try:
-        return len(c.detectMultiScale(cv2.equalizeHist(gris), 1.1, 6, minSize=(t, t)))
+        return [tuple(int(v) for v in r) for r in c.detectMultiScale(cv2.equalizeHist(gris), 1.1, 6, minSize=(t, t))]
     except Exception:
-        return 0
+        return []
+
+
+def nombre_visages(gris: np.ndarray) -> int:
+    return len(liste_visages(gris))
 
 
 def rotation_par_visages(rgb: np.ndarray) -> int:
@@ -340,6 +375,78 @@ def empreinte_simple(rgb: np.ndarray) -> np.ndarray:
     return v / (np.linalg.norm(v) + 1e-6)
 
 
+RE_CAPTURE = re.compile(r"screen[ _-]?shot|capture[ _+-]*(d[ _'’]?)?[ _]?[ée]cran|bildschirmfoto", re.I)
+
+
+def type_capture(chemin, exif, apercu):
+    """« oui » si c'est sûr (nom du fichier, mention de l'iPhone), « peut-être » si ça y ressemble, sinon ""."""
+    nom = unicodedata.normalize("NFC", os.path.basename(chemin))
+    if exif["capture"] or RE_CAPTURE.search(nom):
+        return "oui"
+    h, w = apercu.shape[:2]
+    if exif["marque"] or not nom.lower().endswith((".png", ".jpg", ".jpeg", ".webp")) or max(h, w) / min(h, w) < 1.7:
+        return ""
+    # Une interface a de grands aplats parfaitement unis, une photo non
+    gris = cv2.cvtColor(apercu, cv2.COLOR_RGB2GRAY)
+    uni = cv2.dilate(gris, np.ones((5, 5), np.uint8)) == cv2.erode(gris, np.ones((5, 5), np.uint8))
+    return "peut-être" if uni.mean() > 0.45 else ""
+
+
+def nombre_pixels(entree) -> int:
+    try:
+        if entree["raw"] and rawpy is not None:
+            with rawpy.imread(entree["raw"]) as raw:
+                return int(raw.sizes.width * raw.sizes.height)
+        with Image.open(entree["jpg"]) as im:
+            return im.width * im.height
+    except Exception:
+        return 0
+
+
+def empreinte_copie(gris: np.ndarray) -> np.ndarray:
+    """Petite image normalisée : deux versions du même fichier ont une corrélation proche de 1."""
+    v = cv2.resize(gris, (48, 48), interpolation=cv2.INTER_AREA).astype(np.float32).flatten()
+    v -= v.mean()
+    return v / (np.linalg.norm(v) + 1e-6)
+
+
+def reperer_copies(photos, empreintes):
+    """Même image en plusieurs qualités (reçue par WhatsApp, réduite, réenregistrée…) : on garde
+    la plus complète. Deux vraies prises de vue d'une rafale ne sont jamais concernées."""
+    def qualite(i):
+        p = photos[i]
+        return (bool(p["raw"]), bool(p["marque"]), p["pixels"], p["poids"])
+    traitees = set()
+    for i in sorted(range(len(photos)), key=qualite, reverse=True):
+        if i in traitees:
+            continue
+        traitees.add(i)
+        a = photos[i]
+        for j in np.flatnonzero(empreintes @ empreintes[i] > 0.995).tolist():
+            b = photos[j]
+            if j in traitees:
+                continue
+            if abs(math.log((a["largeur"] / a["hauteur"]) / (b["largeur"] / b["hauteur"]))) > 0.02:
+                continue
+            identique = a["poids"] == b["poids"] and _memes_octets(a, b)
+            reduite = b["pixels"] < 0.9 * a["pixels"]
+            sans_origine = bool(a["marque"]) and not b["marque"] and b["pixels"] <= 1.05 * a["pixels"]
+            if identique or reduite or sans_origine:
+                traitees.add(j)
+                b["copie_de"] = a["id"]
+                b["copie_raison"] = ("même fichier" if identique else
+                                     f"{b['pixels'] / 1e6:.1f} Mpx au lieu de {a['pixels'] / 1e6:.1f}".replace(".", ",")
+                                     if reduite else "réenregistrée, sans les infos de l'appareil")
+
+
+def _memes_octets(a, b):
+    import filecmp
+    try:
+        return filecmp.cmp(a["raw"] or a["jpg"], b["raw"] or b["jpg"], shallow=False)
+    except OSError:
+        return False
+
+
 def analyser(entree, dossier_miniatures):
     """Analyse d'une prise de vue. Tourne dans un processus séparé."""
     source = entree["raw"] or entree["jpg"]
@@ -349,7 +456,8 @@ def analyser(entree, dossier_miniatures):
     # L'appareil n'a pas noté d'orientation et la photo est en paysage : elle est peut-être couchée
     g0 = cv2.cvtColor(apercu, cv2.COLOR_RGB2GRAY)
     exposition_normale = np.mean(g0 >= 250) < 0.12 and 0.12 < g0.mean() / 255 < 0.85
-    if orientation in (0, 1, None) and apercu.shape[1] > apercu.shape[0] and exposition_normale:
+    # (sans marque d'appareil, c'est une image reçue ou une capture : elle est déjà à l'endroit)
+    if (entree["raw"] or exif["marque"]) and orientation in (0, 1, None) and apercu.shape[1] > apercu.shape[0] and exposition_normale:
         rotation = rotation_par_visages(apercu) or rotation_conseillee(apercu)
         apercu = tourner(apercu, rotation)
     gris = cv2.cvtColor(apercu, cv2.COLOR_RGB2GRAY)
@@ -375,7 +483,11 @@ def analyser(entree, dossier_miniatures):
         "contraste": float(lum.std()),
         "couleurs": couleurs(mini),
         "phash": empreinte_visuelle(gris),
+        "capture": type_capture(source, exif, apercu),
+        "pixels": nombre_pixels(entree),
+        "poids": os.path.getsize(source),
         "_empreinte_simple": empreinte_simple(mini),
+        "_copie": empreinte_copie(gris),
     }
 
 
@@ -412,6 +524,13 @@ def diagnostiquer(photos):
                                f"{p['part_blanc']:.0%} de l'image est blanche et il n'y a pas de RAW pour la récupérer."))
             else:
                 badges.append("hautes lumières perdues")
+        if p.get("capture") == "oui":
+            rejets.append(("capture d'écran", "Capture d'écran."))
+        elif p.get("capture"):
+            badges.append("peut-être une capture d'écran")
+        if p.get("copie_de"):
+            rejets.append(("doublon moins bon", f"Même image que {p['copie_de']}, en moins bonne qualité "
+                                                f"({p['copie_raison']})."))
         if p.get("rotation_auto"):
             badges.append("redressée automatiquement")
         p["rejets"] = [r[0] for r in rejets]
@@ -483,6 +602,8 @@ def selectionner(photos, moments, series, empreintes, base_sim, seuil_doublon, n
     for p in photos:
         p.update({"meilleure_serie": False, "suggestion": "rejet" if p["rejets"] else "garder",
                   "raisons": list(p.get("explications_rejet", []))})
+        if p.get("copie_de"):
+            p["proche_de"] = p["copie_de"]
     # Meilleure de chaque série (la netteté compte double entre photos d'une même rafale)
     for s in series:
         valides = [i for i in s if not photos[i]["rejets"]]
@@ -508,11 +629,20 @@ def selectionner(photos, moments, series, empreintes, base_sim, seuil_doublon, n
     lam = CONFIG["diversite"]
     seuil_effectif = 1 - (1 - seuil_doublon) * (0.5 + lam) / 1.1
 
-    def penalite(i, choisies):
-        if not choisies:
+    # Ressemblance maximale de chaque photo avec celles déjà choisies, tenue à jour au fur et à mesure
+    # (tout recalculer à chaque tour prendrait des heures sur un album de plusieurs milliers de photos)
+    sim_max = np.full(len(photos), -np.inf)
+    plus_proche = np.full(len(photos), -1)
+
+    def retenir(j):
+        sims = np.asarray(empreintes) @ np.asarray(empreintes[j])
+        mieux = sims > sim_max
+        sim_max[mieux], plus_proche[mieux] = sims[mieux], j
+
+    def penalite(i):
+        if plus_proche[i] < 0:
             return 0.0, None
-        sims = [(similarite(empreintes[i], empreintes[j]), j) for j in choisies]
-        s, j = max(sims)
+        s, j = float(sim_max[i]), int(plus_proche[i])
         pen = max(0.0, (s - base_sim) / (1 - base_sim))
         # trop proche d'une photo déjà retenue : on préfère une sélection plus courte
         trop_proche = s >= seuil_effectif or lam * pen > 0.3
@@ -526,6 +656,7 @@ def selectionner(photos, moments, series, empreintes, base_sim, seuil_doublon, n
             choisies.append(max(du_moment, key=lambda i: photos[i]["note"]))
     choisies = sorted(choisies, key=lambda i: -photos[i]["note"])[:nombre]
     for i in choisies:
+        retenir(i)
         photos[i]["raisons"].append(f"Meilleure photo du moment {photos[i]['moment'] + 1}.")
     # 2) on complète en favorisant la variété (pas deux fois la même scène)
     restantes = [i for i in candidates if i not in choisies]
@@ -533,7 +664,7 @@ def selectionner(photos, moments, series, empreintes, base_sim, seuil_doublon, n
     while len(choisies) < nombre and restantes:
         meilleur, val = None, -1e9
         for i in restantes:
-            pen, doublon = penalite(i, choisies)
+            pen, doublon = penalite(i)
             if doublon is not None:
                 ecartees[i] = doublon
                 continue
@@ -543,6 +674,7 @@ def selectionner(photos, moments, series, empreintes, base_sim, seuil_doublon, n
         if meilleur is None:
             break
         choisies.append(meilleur)
+        retenir(meilleur)
         restantes.remove(meilleur)
         restantes = [i for i in restantes if i not in ecartees]
     for i in choisies:
@@ -607,6 +739,7 @@ def lancer(dossier: Path, sortie: Path, processus: int, utiliser_ia=True, nombre
 
     notes_esth, mode_ia = None, "aucune"
     empreintes = np.stack([p.pop("_empreinte_simple") for p in photos])
+    reperer_copies(photos, np.stack([p.pop("_copie") for p in photos]))
     base_sim, seuil_doublon, seuil_serie = 0.70, 0.92, 0.985
     if utiliser_ia:
         import ia
