@@ -1,7 +1,7 @@
 // Garde toute l'appli sur le téléphone. Liste écrite par « python3 outils/version_telephone.py » : à relancer après chaque changement.
 const FICHIERS = {
  "analyse.js": "e688b1702cb9b8c7",
- "app.js": "c2765308400d0c54",
+ "app.js": "510eab0ae0df21d3",
  "base.js": "b6e5fe407593bffe",
  "ia.js": "6c2165c0c843449b",
  "icone-192.png": "0078a1523926f7bf",
@@ -16,7 +16,8 @@ const FICHIERS = {
  "ort/ort.webgpu.min.mjs": "329cd956772397a1",
  "retouche.js": "a85af6dc86aadae6",
  "style.css": "405f0e30c9ea903b",
- "tri.js": "98baabf389f79c56"
+ "tri.js": "98baabf389f79c56",
+ "zip.js": "710ff9d9d557f460"
 };
 const CACHE = "tri-photos-telephone", cle = f => new URL(f + "?v=" + FICHIERS[f], self.registration.scope).href;
 

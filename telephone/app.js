@@ -3,6 +3,7 @@ import * as base from "./base.js";
 import { EXT_RAW, EXT_IMG, extension, racine, lireInfos, dessiner, ajouterExif, corrigerDates } from "./lecture.js";
 import { choisirImage } from "./analyse.js";
 import { trier } from "./tri.js";
+import { ouvrirZips } from "./zip.js";
 import { Atelier, NEUTRE, reglagesAuto, estNeutre } from "./retouche.js";
 
 const vue = document.getElementById("vue"), dlg = document.getElementById("dlg"), question = document.getElementById("question"), SAF = "showDirectoryPicker" in window;
@@ -11,7 +12,7 @@ let album = null, photos = [], fichiers = new Map(), filtre = "jeter", nettoyage
 // ---- Outils d'affichage ----
 function el(sel, ...enfants) {
   const [t, ...cl] = sel.split("."), e = document.createElement(t || "div"); if (cl.length) e.className = cl.join(" ");
-  for (const c of enfants.flat()) {
+  for (const c of enfants.flat(2)) {
     if (c === null || c === undefined || c === false) continue;
     if (typeof c === "object" && !(c instanceof Node)) for (const [k, v] of Object.entries(c)) { if (k.startsWith("on")) e[k] = v; else if (v !== null && v !== undefined && v !== false) e.setAttribute(k, v === true ? "" : v) }
     else e.append(c);
@@ -70,7 +71,12 @@ async function permis(h, mode = "readwrite") {
 }
 async function fichier(p, quoi) {
   const s = p[quoi]; if (!s) return null;
-  if (!s.h) { const f = fichiers.get(p.id)?.[quoi]; if (!f) throw new Error("Pour ouvrir ces photos en grand, touche ⋯ dans l'album puis « Choisir à nouveau ces photos »."); return f }
+  if (!s.h) {
+    if (!fichiers.has(p.id) && album.zips?.length) await rouvrirZips();
+    const f = fichiers.get(p.id)?.[quoi];
+    if (!f) throw new Error(`Pour ouvrir ces photos en grand, touche ⋯ dans l'album puis « ${album.zip ? "Choisir à nouveau le fichier" : "Choisir à nouveau ces photos"} ».`);
+    return f.getFile ? f.getFile() : f;
+  }
   try { if (!await permis(album.handle, "read")) throw 0; return await s.h.getFile() }
   catch { throw new Error(`${s.nom} est introuvable. La carte SD est-elle bien branchée ?`) }
 }
@@ -98,7 +104,7 @@ vues.accueil = async () => {
     !SAF && el(".carte.alerte", el("h3", iphone ? "Sur iPhone, le tri est limité" : "Ouvre cette page dans Chrome"), el("p.petit", { style: "margin:0" }, iphone
       ? "Tu peux trier, retoucher et partager des photos choisies une par une. Apple ne laisse pas une page web supprimer les originaux : l'appli te donnera la liste."
       : (samsung ? "Tu es dans le navigateur de Samsung. " : "") + "Seul Chrome peut lire un dossier ou une carte SD, et supprimer les photos que tu valides.")),
-    el(".pile", SAF && btn("Ouvrir une carte SD ou un album", essayer(ouvrirDossier), ".fort.large", { style: "min-height:60px;font-size:18px" }), btn("Choisir quelques photos", () => choisirFichiers(), SAF ? ".large" : ".fort.large")),
+    el(".pile", SAF && btn("Ouvrir une carte SD ou un album", essayer(ouvrirDossier), ".fort.large", { style: "min-height:60px;font-size:18px" }), btn("Ouvrir un album Google Photos entier", () => aideGoogle(), ".large"), btn("Choisir des photos, 100 à la fois", () => choisirFichiers(), SAF ? ".large" : ".fort.large")),
     liste.length ? el("h2", "Mes albums") : null,
     liste.map(a => el(".carte.album", btn([el("b", a.nom), el("span.doux.petit", `${mot(a.nb, "photo")}, ${mot(a.decidees || 0, "décidée")}, ouvert le ${jour(a.vu)}`)], () => aller("album", { a: a.id })),
       btn("✕", essayer(async () => { if (await demander(`Retirer « ${a.nom} » de la liste ?`, "Tes photos restent où elles sont. Seuls le tri et les réglages de cet album sont oubliés.", "Retirer")) { await base.oublierAlbum(a.id); montrer() } }), ".rond.nu", { "aria-label": `Retirer ${a.nom} de la liste` }))),
@@ -133,19 +139,71 @@ async function ouvrirDossier() {
   album = { id: crypto.randomUUID(), nom: h.name || "Carte SD", handle: h, cree: Date.now() }; photos = []; fichiers = new Map();
   return analyser(h);
 }
-function choisirFichiers(existant) {
+// Android limite chaque choix à 100 photos : on en ajoute autant de fois qu'il faut avant de trier.
+function choisirFichiers(existant, liste = []) {
   const i = el("input", { type: "file", multiple: true, accept: "image/*,.nef,.nrw,.arw,.cr2,.dng,.pef" });
   i.onchange = essayer(async () => {
     if (!i.files.length) return;
-    if (!existant) { album = { id: crypto.randomUUID(), nom: `Photos du ${jour(Date.now())}`, handle: null, cree: Date.now() }; photos = []; fichiers = new Map() }
-    await analyser(null, [...i.files].map(f => ({ nom: f.name, chemin: "", f })));
+    const vus = new Map(liste.map(f => [f.chemin + f.nom, f.f.size])), connus = new Map(); let deja = 0;
+    if (existant) for (const p of photos) for (const [q, t] of [["raw", "poidsRaw"], ["jpg", "poidsJpg"]]) if (p[q]) connus.set(p.id.slice(0, p.id.lastIndexOf("/") + 1) + p[q].nom, p[t]);
+    for (const f of i.files) {
+      const autre = m => m.has(f.name) && m.get(f.name) !== f.size, chemin = autre(vus) || autre(connus) ? f.size + "/" : ""; // même nom, autre photo
+      if (vus.has(chemin + f.name)) { deja++; continue }
+      vus.set(chemin + f.name, f.size); liste.push({ nom: f.name, chemin, f });
+    }
+    choixEnCours(existant, liste, deja);
   });
   i.click();
+}
+function choixEnCours(existant, liste, deja) {
+  if (!history.state?.lot) history.pushState({ v: "accueil", lot: 1 }, "");
+  vue.replaceChildren(el(".page", el(".haut", btn("←", retour, ".rond.nu", { "aria-label": "Retour" }), el("h1", mot(liste.length, "photo choisie", "photos choisies"))),
+    deja ? el("p.doux", `${mot(deja, "photo était déjà choisie", "photos étaient déjà choisies")} : comptée${deja > 1 ? "s" : ""} une seule fois.`) : null,
+    el("p.doux", "Android ne laisse choisir que 100 photos à la fois. S'il t'en manque, ajoute les suivantes, autant de fois que tu veux."),
+    el(".pile", btn("Ajouter d'autres photos", () => choisirFichiers(existant, liste), ".large"),
+      btn(liste.length > 1 ? `Trier ces ${liste.length} photos` : "Trier cette photo", essayer(async () => {
+        if (!existant) { album = { id: crypto.randomUUID(), nom: `Photos du ${jour(Date.now())}`, handle: null, cree: Date.now() }; photos = []; fichiers = new Map() }
+        await analyser(null, liste);
+      }), ".fort.large"))));
+}
+
+// ---- Album Google Photos entier, téléchargé en .zip ----
+function aideGoogle() {
+  dlg.onclose = null;
+  dlg.replaceChildren(el("h3", "Un album Google Photos entier"), el("p.doux", "Google donne tout l'album dans un seul fichier. L'appli le lit tel quel, sans le décompresser."), el("ol.doux",
+    el("li", "Ouvre Chrome et tape photos.google.com dans la barre d'adresse. N'utilise pas l'appli Google Photos, elle n'a pas ce bouton."),
+    el("li", "Ouvre ton album, touche ⋮ en haut à droite, puis « Tout télécharger ». Si tu ne le vois pas : menu ⋮ de Chrome, « Version pour ordinateur »."),
+    el("li", "Attends la fin du téléchargement, en Wi-Fi si l'album est gros. Il faut assez de place libre sur le téléphone."),
+    el("li", "Reviens ici et choisis le fichier. Il est dans Téléchargements et finit par .zip.")),
+    el(".pile", btn("Choisir le fichier .zip", essayer(async () => { dlg.close(); await choisirZip() }), ".fort.large"), btn("Fermer", () => dlg.close(), ".nu")));
+  dlg.showModal();
+}
+async function choisirZip(existant) {
+  let zips = null, fs;
+  if (SAF && window.showOpenFilePicker) { zips = await showOpenFilePicker({ multiple: true, id: "zip", startIn: "downloads" }); fs = await Promise.all(zips.map(h => h.getFile())) }
+  else fs = await new Promise(ok => { const i = el("input", { type: "file", multiple: true }); i.onchange = () => ok([...i.files]); i.click() });
+  if (!fs.length) return;
+  const liste = photosDuZip(await ouvrirZips(fs));
+  if (!liste.length) throw new Error("Aucune photo dans ce fichier.");
+  if (!existant) { album = { id: crypto.randomUUID(), nom: fs[0].name.replace(/\.zip$/i, "").replace(/[-_ ]*\(?\d{1,3}\)?$/, "") || "Album Google Photos", handle: null, cree: Date.now() }; photos = []; fichiers = new Map() }
+  album.zip = true; album.zips = zips;
+  await analyser(null, liste);
+}
+const photosDuZip = l => l.filter(e => !e.nom.startsWith(".") && (EXT_RAW.has(extension(e.nom)) || EXT_IMG.has(extension(e.nom))));
+let ouverture = null;
+function rouvrirZips() { // l'appli a été fermée depuis : on relit l'archive au même endroit
+  const a = album, m = fichiers;
+  return ouverture ||= (async () => {
+    try {
+      const fs = []; for (const h of a.zips) { if (!await permis(h, "read")) return; fs.push(await h.getFile()) }
+      for (const g of grouper(photosDuZip(await ouvrirZips(fs)))) m.set(g.id, { raw: g.fr, jpg: g.fj });
+    } catch (e) { console.error(e) } finally { ouverture = null }
+  })();
 }
 
 // ---- Analyse ----
 async function analyser(dossier, choix) {
-  history.pushState({ v: "accueil" }, ""); // si on revient pendant l'analyse, on retombe sur l'accueil
+  history[history.state?.lot ? "replaceState" : "pushState"]({ v: "accueil" }, ""); // si on revient pendant l'analyse, on retombe sur l'accueil
   let stop = false; nettoyage.splice(0).forEach(f => f()); nettoyage.push(() => stop = true);
   const titre = el("h1", "Lecture du dossier"), txt = el("p.doux", "Recherche des photos…"), barre = el("i"), b = btn("Arrêter ici", () => stop = true);
   vue.replaceChildren(el(".page", el(".haut", titre), txt, el(".barre", barre), b)); b.hidden = true;
@@ -183,10 +241,12 @@ async function analyser(dossier, choix) {
     let t = new Worker("./analyse.js", { type: "module" });
     while (!stop && suivant < aFaire.length) {
       const g = aFaire[suivant++], { fr, fj, ...p } = g;
-      const rep = await new Promise(ok => {
+      let raw, jpg, rep; // une photo d'archive n'est sortie du .zip qu'à son tour
+      try { raw = g.raw && (g.raw.h || (fr.getFile ? await fr.getFile() : fr)); jpg = g.jpg && (g.jpg.h || (fj.getFile ? await fj.getFile() : fj)) } catch (e) { rep = { erreur: e.message || "lecture impossible" } }
+      rep ||= await new Promise(ok => {
         const m = setTimeout(() => { t.terminate(); t = new Worker("./analyse.js", { type: "module" }); ok({ erreur: "trop long" }) }, 60000);
         t.onmessage = e => { clearTimeout(m); ok(e.data) }; t.onerror = e => { clearTimeout(m); ok({ erreur: e.message || "lecture impossible" }) };
-        t.postMessage({ n: p.id, raw: g.raw && (g.raw.h || fr), jpg: g.jpg && (g.jpg.h || fj) });
+        t.postMessage({ n: p.id, raw, jpg });
       });
       fait++;
       if (rep.erreur) ratees.push(`${(g.raw || g.jpg).nom} : ${rep.erreur}`);
@@ -235,7 +295,7 @@ function menuAlbum() {
   const b = (t, f) => btn(t, essayer(async () => { dlg.close(); await f() }), ".large");
   dlg.onclose = null;
   dlg.replaceChildren(el("h3", album.nom), el(".pile",
-    album.handle ? b("Relire le dossier (nouvelles photos)", async () => { if (await permis(album.handle)) { delete album.ratees; await analyser(album.handle) } }) : b("Choisir à nouveau ces photos", () => choisirFichiers(true)),
+    album.handle ? b("Relire le dossier (nouvelles photos)", async () => { if (await permis(album.handle)) { delete album.ratees; await analyser(album.handle) } }) : album.zip ? b("Choisir à nouveau le fichier", () => choisirZip(true)) : [b("Ajouter des photos", () => choisirFichiers(true)), b("Choisir à nouveau ces photos", () => choisirFichiers(true))],
     b("Renommer", async () => { const c = el("input.champ", { value: album.nom, "aria-label": "Nom de l'album" }); if (await demander("Nom de l'album", el("p", c), "Enregistrer") && c.value.trim()) { album.nom = c.value.trim(); await noterAlbum(); montrer() } }),
     photos.some(suspecte) ? b("Corriger la date", corrigerDate) : null, btn("Fermer", () => dlg.close(), ".nu")));
   dlg.showModal();
@@ -394,7 +454,7 @@ vues.supprimer = async () => {
   maj();
   vue.replaceChildren(el(".page", entete("Supprimer"), txt,
     nonCopiees && album.handle ? el(".carte.alerte.petit", `${mot(nonCopiees, "photo gardée n'est", "photos gardées ne sont")} pas encore copiée${nonCopiees > 1 ? "s" : ""} depuis cet album. Elles ne seront pas supprimées, seules celles ci-dessous le sont.`) : null,
-    album.handle ? null : el(".carte.alerte", el("h3", "À supprimer à la main"), el("p.petit", { style: "margin:0" }, `Ces photos ont été choisies une par une : l'appli ne peut pas les effacer. Supprime dans ta galerie : ${l.map(p => (p.raw || p.jpg).nom).join(", ")}`)),
+    album.handle ? null : el(".carte.alerte", el("h3", "À supprimer à la main"), el("p.petit", { style: "margin:0" }, `${album.zip ? "Cet album est une copie : l'appli ne peut rien effacer dans Google Photos. Supprime là-bas" : "Ces photos ont été choisies une par une : l'appli ne peut pas les effacer. Supprime dans ta galerie"} : ${l.map(p => (p.raw || p.jpg).nom).join(", ")}`)),
     g, album.handle ? el(".bas", b) : null));
 };
 
