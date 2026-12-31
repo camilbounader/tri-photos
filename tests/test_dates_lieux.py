@@ -150,6 +150,15 @@ class Calculs(unittest.TestCase):
         i = avant.index(b"\xff\xdb")  # tout ce qui suit l'EXIF (tables et image) est identique
         self.assertEqual(avant[i:], apres[i:])
 
+    def test_corrections_du_premier_tri(self):
+        a, b = Path(TMP.name) / "apercus", Path(TMP.name) / "final"
+        for d in (a, b):
+            d.mkdir()
+        dl.sauver_corrections(a, {"decalages": {"x": 5, "y": 5, "jetee": 5}, "lieux": {}, "ignorees": ["x"], "coupes": []})
+        dl.sauver_corrections(b, {"decalages": {"y": 9}, "lieux": {}, "ignorees": [], "coupes": []})
+        dl.reprendre_corrections(a, b, {"x", "y"})
+        self.assertEqual(dl.lire_corrections(b), {"decalages": {"x": 5, "y": 9}, "lieux": {}, "ignorees": ["x"], "coupes": []})
+
     def test_position_takeout(self):
         class E:
             def __init__(self, d): self.d = d

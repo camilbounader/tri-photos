@@ -166,6 +166,17 @@ def sauver_corrections(sortie: Path, c):
     _ecrire(sortie / "corrections.json", c)
 
 
+def reprendre_corrections(source: Path, dest: Path, ids):
+    """Corrections du premier tri reprises dans l'album en pleine taille ; celles faites après y priment."""
+    a, b = lire_corrections(source), lire_corrections(dest)
+    for cle in ("decalages", "lieux"):
+        b[cle] = {**{i: v for i, v in a[cle].items() if i in ids}, **b[cle]}
+    for cle in ("ignorees", "coupes"):
+        b[cle] = b[cle] + [i for i in a[cle] if i in ids and i not in b[cle]]
+    if any(b.values()):
+        sauver_corrections(dest, b)
+
+
 def date_appareil(p):
     return p.get("date_appareil", p["date"])
 

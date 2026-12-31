@@ -155,6 +155,7 @@ footer .signature{color:var(--faible);font-size:12.5px;font-family:var(--titre);
       <div class="puces" id="puces"></div>
       <div class="raccourcis-haut">
         <a class="btn" href="/fonds"><svg><use href="#i-tel"/></svg>Fonds d'écran</a>
+        <a class="btn" href="/google">Google Photos</a>
         <a class="btn" href="/suppressions">Suppressions</a>
         <a class="btn" href="/dates">Dates</a>
         <a class="btn" href="/carte">Carte</a>
@@ -190,6 +191,7 @@ footer .signature{color:var(--faible);font-size:12.5px;font-family:var(--titre);
       </div>
       <div class="ligne">
         <button class="btn principal grand" id="b-ouvrir"><svg><use href="#i-dossier"/></svg>Choisir un dossier…</button>
+        <a class="btn grand" href="/google" title="Choisir des photos dans Google Photos, sans export ni zip">Depuis Google Photos…</a>
         <button class="btn grand" id="b-takeout" title="Dossier qui contient les fichiers takeout-….zip">Export Google Photos…</button>
         <button class="lien" id="b-chemin">ou coller un chemin</button>
       </div>
@@ -251,7 +253,7 @@ function rendre(){
   const occupe = t.etat==='en cours';
   if(t.etat==='en cours' || t.etat==='termine' || t.etat==='erreur'){
     const pc = t.total ? Math.round(100*t.fait/t.total) : 0;
-    const titre = t.etat==='erreur' ? 'Problème' : t.etat==='termine' ? (t.type==='fonds' ? 'Terminé' : 'Prêt à trier') : ({import:'Import de la carte', takeout:'Import et analyse', fonds:'Création', ia:'Amélioration IA'}[t.type] || 'Analyse en cours');
+    const titre = t.etat==='erreur' ? 'Problème' : t.etat==='termine' ? (t.type==='fonds' ? 'Terminé' : 'Prêt à trier') : ({import:'Import de la carte', takeout:'Import et analyse', google:'Google Photos', fonds:'Création', ia:'Amélioration IA'}[t.type] || 'Analyse en cours');
     h = section('En cours') + `<div class="bloc tache ${t.etat==='erreur'?'erreur':''}"><h3>${esc(titre)} — ${esc(t.nom||'')}</h3>`;
     if(t.etat==='en cours'){
       h += `<div class="note" style="color:var(--txt)">${esc(t.etape)} ${t.total?`· ${t.fait}/${t.total}`:''} ${esc(t.message||'')}</div>

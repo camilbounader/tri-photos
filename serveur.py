@@ -27,7 +27,7 @@ from datetime import datetime
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 from PIL import Image
 
@@ -37,6 +37,7 @@ import config_tri
 import dates_lieux
 import developpement
 import fonds_ecran
+import google_photos
 import takeout
 
 DOSSIER_OUTIL = Path(__file__).resolve().parent
@@ -194,6 +195,7 @@ class Session:
     def __init__(self, dossier: Path):
         self.dossier = dossier
         self.sortie = dossier / "_TRI"
+        self.apercu = google_photos.est_apercu(dossier)  # premier tri : versions réduites seulement
         self.analyse = lire_json(self.sortie / "analyse.json", None)
         if not self.analyse:
             raise FileNotFoundError("Cette sortie n'a pas encore été analysée.")
@@ -223,6 +225,11 @@ class Session:
         (self.sortie / "cache" / "original").mkdir(parents=True, exist_ok=True)
         (self.sortie / "cache" / "retouche").mkdir(parents=True, exist_ok=True)
         self.sauver_decisions()
+
+    def pleine_taille(self):
+        if self.apercu:
+            raise RuntimeError("Ce premier tri ne contient que des versions réduites : télécharge d'abord "
+                               "celles que tu gardes (page Google Photos).")
 
     def photo(self, pid):
         """Infos d'une photo + ses réglages « Récupérer » éventuels (pour les rendus et l'export)."""
@@ -423,6 +430,7 @@ class Session:
 
     # --- Envoi d'une sélection vers Google Photos ---------------------------------------
     def preparer_envoi(self, ids, mode, ouvrir=True):
+        self.pleine_taille()
         if self.envoi["etat"] == "en cours":
             raise RuntimeError("Un envoi est déjà en préparation.")
         ids = [i for i in ids if i in self.photos]
@@ -515,6 +523,7 @@ class Session:
 
     # --- Export ----------------------------------------------------------------
     def lancer_export(self):
+        self.pleine_taille()
         if self.export["etat"] == "en cours":
             return False
         self.export = {"etat": "en cours", "fait": 0, "total": 0, "message": "Préparation…"}
@@ -565,8 +574,10 @@ class Session:
                     ex["fait"] += 1
 
             ex["message"] = "Préparation du dossier pour Google Photos…"
+            # Album venu de Google Photos : les originaux y sont déjà, seules les retouches sont à envoyer
+            de_google = google_photos.vient_de_google(self.dossier)
             for p in a_envoyer:
-                if mode == "retouchees":
+                if mode == "retouchees" or de_google:
                     if self.decisions[p["id"]] == "meilleure":
                         src = d_meil / (p["id"] + "_retouche.jpg")
                         if src.exists():
@@ -597,6 +608,10 @@ class Session:
             taille = sum(f.stat().st_size for f in d_env.iterdir()) / 1e9
             msg = (f"{len(meilleures)} meilleures (RAW + JPEG retouché), {len(a_envoyer)} photos prêtes "
                    f"pour Google Photos ({taille:.1f} Go), {len(a_suppr)} à supprimer.")
+            if de_google:
+                msg = (f"{len(meilleures)} meilleures exportées. À envoyer sur Google Photos : "
+                       f"{len(list(d_env.iterdir()))} versions retouchées ou améliorées seulement, "
+                       f"les originaux y sont déjà.")
             if n_ia:
                 msg += f" Versions améliorées par l'IA jointes : {n_ia}."
             if erreurs:
@@ -716,6 +731,10 @@ class Appli:
         self.fichier_biblio = config_tri.DONNEES / "bibliotheque.json"
         self.fichier_imports = config_tri.DONNEES / "imports.json"
         self.sessions = {}
+        self.google = google_photos.Compte()
+        self.google_attente = None  # sélection ouverte dans la fenêtre de Google
+        self.google_derniere = None
+        self.verrou_google = threading.Lock()
         self.verrou = threading.Lock()
         self.tache = {"etat": "repos"}
         self.etat_ia = {"verifie": False, "dispo": False, "gpu": False, "nom": ""}
@@ -963,11 +982,132 @@ class Appli:
             noter_erreur("Export Google\n" + traceback.format_exc())
             self.tache.update(etat="erreur", message=str(exc))
 
+    # --- Import par le sélecteur Google Photos -------------------------------------------
+    def choisir_google(self, nom):
+        nom = google_photos.nom_album(nom)
+        with self.verrou_google:
+            if self.google_attente:
+                google_photos.fermer_selection(self.google, self.google_attente["session"])
+                self.google_attente = None
+            self.google_attente = dict(google_photos.creer_selection(self.google), nom=nom, vu=time.time())
+            return self.google_attente["url"]
+
+    def annuler_google(self):
+        with self.verrou_google:
+            a, self.google_attente = self.google_attente, None
+        if a:
+            google_photos.fermer_selection(self.google, a["session"])
+
+    def _suivre_selection(self):
+        """Appelé quand la page s'actualise : l'import démarre dès que la sélection est validée."""
+        if not self.verrou_google.acquire(blocking=False):
+            return ""
+        try:
+            a = self.google_attente
+            if not a or self.occupe() or time.time() - a["vu"] < a["intervalle"]:
+                return ""
+            a["vu"] = time.time()
+            try:
+                if google_photos.selection_prete(self.google, a["session"]):
+                    self.google_attente = None
+                    self.lancer_google(a)
+                elif time.time() > a["limite"]:
+                    self.google_attente = None
+                    return "La sélection est restée ouverte trop longtemps : recommence."
+            except (google_photos.Reconnexion, google_photos.SelectionExpiree) as exc:
+                self.google_attente = None
+                return str(exc)
+            except RuntimeError as exc:
+                return str(exc)
+            return ""
+        finally:
+            self.verrou_google.release()
+
+    def etat_google(self):
+        erreur = self._suivre_selection()
+        albums, sorties = [], self.sorties()
+        for s in sorties:
+            d = Path(s["dossier"])
+            if not s["present"] or not google_photos.est_apercu(d):
+                continue
+            final = google_photos.dossier_final(d)
+            etat = lire_json_cache(d / "_TRI" / google_photos.FICHIER_SELECTION, {})
+            c = s["compte"]
+            albums.append({"sid": s["sid"], "nom": final.name, "couverture": s["couverture"], "n": s["n_photos"],
+                           "gardees": c["meilleure"] + c["garder"], "supprimer": c["supprimer"],
+                           "vu": (d / "_TRI" / "vu").exists(), "expire": etat.get("expire"),
+                           "final": next((x["sid"] for x in sorties if x["present"] and
+                                          x["sid"] == sid_de(final)), None)})
+        a = self.google_attente
+        return dict(self.google.etat(), attente=a and {"nom": a["nom"], "url": a["url"]}, erreur=erreur,
+                    tache=self.tache, reessayer=self.google_derniere is not None, albums=albums)
+
+    def _tache_google(self, nom, travail):
+        if self.occupe():
+            raise RuntimeError("Une autre tâche est en cours, attends qu'elle se termine.")
+        self.tache = {"etat": "en cours", "type": "google", "sid": None, "nom": nom,
+                      "etape": "Préparation", "fait": 0, "total": 0, "message": "", "debut": time.time()}
+
+        def lancer():
+            try:
+                dossier, message, erreurs = travail()
+                if erreurs:
+                    noter_erreur("Google Photos\n" + "\n".join(erreurs))
+                    message += (f" {len(erreurs)} photo(s) non téléchargée(s), relance pour réessayer : "
+                                + " ; ".join(erreurs[:3]))
+                self.google_derniere = travail if erreurs else None
+                self.tache.update(etat="termine", etape="Terminé", message=message, sid=sid_de(dossier))
+            except Exception as exc:
+                self.google_derniere = travail
+                noter_erreur("Google Photos\n" + traceback.format_exc())
+                self.tache.update(etat="erreur", message=str(exc))
+        threading.Thread(target=lancer, daemon=True).start()
+
+    def lancer_google(self, selection):
+        dossier = (Path(config_tri.config_locale()["dossier_import"]) / "Google Photos"
+                   / (selection["nom"] + google_photos.SUFFIXE_APERCUS))
+
+        def travail():
+            r = google_photos.importer_apercus(self.google, selection, dossier, self._progres)
+            self._analyser_dossier(dossier)
+            msg = f"{r['photos']} photos en version réduite, prêtes pour le premier tri."
+            if r["videos"]:
+                msg += f" {r['videos']} vidéos ignorées."
+            return dossier, msg, r["erreurs"]
+        self._tache_google(selection["nom"], travail)
+
+    def telecharger_google(self, sid):
+        s = self.session(sid, prechauffer=False)
+        if not s.apercu:
+            raise ValueError("Cet album n'est pas un premier tri Google Photos.")
+
+        def travail():
+            r = google_photos.telecharger_gardees(
+                self.google, s.dossier, {p["miniature"]: s.decisions[i] for i, p in s.photos.items()}, self._progres)
+            f = r["dossier"] / "_TRI" / "decisions.json"
+            ecrire_json(f, {**r["decisions"], **lire_json(f, {})})  # les choix du deuxième tri priment
+            dates_lieux.reprendre_corrections(s.sortie, r["dossier"] / "_TRI", r["decisions"])
+            self._analyser_dossier(r["dossier"])
+            msg = f"{r['photos']} photos en pleine taille, prêtes pour le deuxième tri."
+            if r["raw_convertis"]:
+                msg += (f" Attention : pour {r['raw_convertis']} RAW, Google a donné un JPEG. "
+                        "Garde ces RAW en ligne ou récupère-les depuis ton disque.")
+            if r["reduites"]:
+                msg += f" Attention : {r['reduites']} photos sont plus petites que l'original annoncé par Google."
+            return r["dossier"], msg, r["erreurs"]
+        self._tache_google(google_photos.dossier_final(s.dossier).name, travail)
+
+    def reessayer_google(self):
+        if not self.google_derniere:
+            raise ValueError("Rien à relancer.")
+        self._tache_google(self.tache.get("nom", ""), self.google_derniere)
+
     # --- Amélioration IA des photos d'une sortie ----------------------------------------
     def lancer_ameliorations(self, s: Session, ids=None):
         """ids : photos demandées par l'utilisateur ; sinon les meilleures pas encore examinées."""
         if self.occupe():
             raise RuntimeError("Une autre tâche est en cours, attends qu'elle se termine.")
+        s.pleine_taille()
         demande = bool(ids)
         ids = [i for i in ids if i in s.photos] if demande else \
             [i for i, d in s.decisions.items() if d == "meilleure" and i not in s.ia]
@@ -995,7 +1135,11 @@ class Appli:
 
     # --- Dates et carte ------------------------------------------------------------------
     def albums_presents(self):
-        return [s for s in self.sorties() if s["present"]]
+        """Sans les premiers tris Google déjà téléchargés en pleine taille (mêmes photos en double)."""
+        res = [s for s in self.sorties() if s["present"]]
+        dossiers = {Path(s["dossier"]) for s in res}
+        return [s for s in res if not (google_photos.est_apercu(Path(s["dossier"]))
+                                       and google_photos.dossier_final(Path(s["dossier"])) in dossiers)]
 
     def etat_dates(self):
         albums = []
@@ -1107,7 +1251,9 @@ class Appli:
                 if (dec.get(p["id"]) or ("supprimer" if p["suggestion"] == "rejet" else "")) != "supprimer":
                     continue
                 for nom in (Path(f).name for f in (p.get("raw"), p.get("jpg")) if f):
-                    photos.append({"id": p["id"], "nom": nom, "url": liens.get(nom, {}).get("url", ""),
+                    l = liens.get(nom, {})
+                    photos.append({"id": p["id"], "nom": l.get("noms") or nom, "url": l.get("url", ""),
+                                   "recherche": l.get("recherche", ""),
                                    "raison": ", ".join(p.get("rejets") or []) or "ton choix"})
             if photos:
                 res.append({"sid": s["sid"], "nom": s["nom"], "vu": (d / "vu").exists(), "photos": photos})
@@ -1120,7 +1266,7 @@ class Appli:
         return {"tel": fonds_ecran.ecran("tel"), "pc": fonds_ecran.ecran("pc"), "dossier": str(racine),
                 "ia": self.etat_ia, "tache": self.tache,
                 "albums": [{k: s.get(k) for k in ("sid", "nom", "date", "compte")}
-                           for s in self.sorties() if s["present"]],
+                           for s in self.sorties() if s["present"] and not google_photos.est_apercu(Path(s["dossier"]))],
                 "fonds": [dict(e, id=i) for i, e in index.items() if e.get("fichier")],
                 "refus": [{k: e[k] for k in ("type", "photo", "album", "refus")}
                           for e in index.values() if e.get("refus")]}
@@ -1133,6 +1279,7 @@ class Appli:
         photos = []
         for sid, niveau in albums.items():
             s = self.session(sid, prechauffer=False)
+            s.pleine_taille()
             voulus = ("meilleure", "garder") if niveau == "garder" else ("meilleure",)
             photos += [(sid, s.dossier.name, s.photo(pid)) for pid, d in s.decisions.items()
                        if d in voulus and any(f and os.path.exists(f)
@@ -1320,6 +1467,18 @@ def creer_gestionnaire(appli: Appli):
                     return self._json(appli.etat_dates())
                 if chemin == "/api/carte":
                     return self._json(appli.carte())
+                if chemin == "/google":
+                    return self._page("google.html", cookie)
+                if chemin == "/google/retour":  # retour de la page de connexion de Google
+                    q = {k: v[0] for k, v in parse_qs(url.query).items()}
+                    suite = "/google"
+                    try:
+                        appli.google.terminer_connexion(q.get("state"), q.get("code"), q.get("error", ""))
+                    except (ValueError, RuntimeError) as exc:
+                        suite += "?" + urlencode({"erreur": str(exc)})
+                    return self._envoyer(302, b"", "text/plain", entetes={"Location": suite})
+                if chemin == "/api/google":
+                    return self._json(appli.etat_google())
                 if chemin == "/api/fonds":
                     return self._json(appli.etat_fonds())
                 if chemin == "/api/suppressions":
@@ -1374,6 +1533,8 @@ def creer_gestionnaire(appli: Appli):
                 return self._json({"analyse": s.analyse, "decisions": s.decisions, "export": s.export,
                                    "recup": s.recup, "ia": s.ia, "tache": appli.tache,
                                    "reglages_infos": infos, "envoi": cfg["envoi_google_photos"],
+                                   "google": "premier_tri" if s.apercu else
+                                   "album" if google_photos.vient_de_google(s.dossier) else None,
                                    "deplacees": len(s.deplacees())})
             if reste == "dates":
                 e = s.examiner_dates()
@@ -1464,6 +1625,27 @@ def creer_gestionnaire(appli: Appli):
                             raise ValueError("Position invalide.")
                     for sid, lieux in lots.items():
                         appli.session(sid, prechauffer=False).corriger(lieux=lieux)
+                    return self._json({"ok": True})
+                if chemin.startswith("/api/google/"):
+                    action = chemin.rsplit("/", 1)[1]
+                    if action == "telecharger":
+                        appli.telecharger_google(corps.get("sid"))
+                    elif action == "reessayer":
+                        appli.reessayer_google()
+                    elif not local:
+                        raise ValueError("À faire depuis le PC.")
+                    elif action == "client":
+                        appli.google.enregistrer_client(corps.get("texte"))
+                    elif action == "connecter":
+                        return self._json({"url": appli.google.url_connexion(self.server.server_address[1])})
+                    elif action == "deconnecter":
+                        appli.google.oublier()
+                    elif action == "choisir":
+                        return self._json({"url": appli.choisir_google(corps.get("nom", ""))})
+                    elif action == "annuler":
+                        appli.annuler_google()
+                    else:
+                        raise ValueError("inconnu")
                     return self._json({"ok": True})
                 if chemin == "/api/fonds":
                     appli.lancer_fonds(corps.get("albums") or {}, corps.get("types") or [])
