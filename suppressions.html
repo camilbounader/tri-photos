@@ -22,22 +22,23 @@ button,.btn{cursor:pointer;text-decoration:none;display:inline-block} button:dis
 ol{padding-left:20px;color:var(--doux)}
 </style></head><body><main>
 <p style="margin:0 0 6px"><a href="/" style="color:var(--doux)">← Tri Photos</a></p>
-<h1>Suppressions en ligne</h1><p class="info">Les photos de ton export Google que tu as marquées « à supprimer ». L'appli ne supprime rien : Google ne le permet pas aux applis, tu le fais toi-même.</p>
-<div class="bloc"><ol style="margin:0"><li>Clique sur « Ouvrir » : la photo s'affiche dans Google Photos, avec ton compte.</li>
+<h1>Suppressions en ligne</h1><p class="info">Les photos de Google Photos que tu as marquées « à supprimer ». L'appli ne supprime rien : Google ne le permet pas aux applis, tu le fais toi-même.</p>
+<div class="bloc"><ol style="margin:0"><li>Clique sur « Ouvrir » : la photo s'affiche dans Google Photos, avec ton compte. « Chercher » lance une recherche par nom de fichier : si plusieurs photos ont le même nom, compare avec la miniature.</li>
 <li>Vérifie-la, puis mets-la à la corbeille (icône poubelle).</li>
 <li>Google la garde dans sa corbeille avant de l'effacer pour de bon : tu peux encore changer d'avis.</li></ol></div>
 <label class="l"><input type="checkbox" id="cacher"> Cacher celles déjà ouvertes</label>
 <div id="liste"></div></main>
 <script>
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const lien=p=>p.url||p.recherche;
 let faits=new Set(),L=[];try{faits=new Set(JSON.parse(localStorage.getItem('tri-suppr')||'[]'));}catch(e){}
 function rendre(){
   $('#liste').innerHTML=L.map(a=>{
     if(!a.vu)return `<h2>${esc(a.nom)} · ${a.photos.length}</h2><div class="bloc">Suggestions pas encore vérifiées. <a class="btn" href="/s/${a.sid}/">Vérifier cet album</a></div>`;
-    const ph=a.photos.filter(p=>!$('#cacher').checked||!faits.has(p.url));
-    return `<h2>${esc(a.nom)} · ${a.photos.length}</h2><div class="grille">${ph.map(p=>`<div class="s ${p.url&&faits.has(p.url)?'fait':''}"><img loading="lazy" src="/s/${a.sid}/mini/${encodeURIComponent(p.id)}.jpg" alt="">
-      <p>${esc(p.nom)}<br>${esc(p.raison)}</p>${p.url?`<a class="btn g" target="_blank" rel="noopener" href="${esc(p.url)}">Ouvrir</a>`:'<p>Lien absent : cherche-la par sa date.</p>'}</div>`).join('')}</div>`;}).join('')
-    ||'<div class="bloc">Rien à supprimer pour l\'instant. Importe un export Google Photos et trie tes albums depuis l\'accueil.</div>';
+    const ph=a.photos.filter(p=>!$('#cacher').checked||!faits.has(lien(p)));
+    return `<h2>${esc(a.nom)} · ${a.photos.length}</h2><div class="grille">${ph.map(p=>`<div class="s ${lien(p)&&faits.has(lien(p))?'fait':''}"><img loading="lazy" src="/s/${a.sid}/mini/${encodeURIComponent(p.id)}.jpg" alt="">
+      <p>${esc(p.nom)}<br>${esc(p.raison)}</p>${lien(p)?`<a class="btn g" target="_blank" rel="noopener" href="${esc(lien(p))}">${p.url?'Ouvrir':'Chercher'}</a>`:'<p>Lien absent : cherche-la par sa date.</p>'}</div>`).join('')}</div>`;}).join('')
+    ||'<div class="bloc">Rien à supprimer pour l\'instant. Importe des photos depuis Google Photos et trie tes albums depuis l\'accueil.</div>';
 }
 $('#cacher').onchange=rendre;
 $('#liste').addEventListener('click',e=>{const a=e.target.closest('a.g');if(!a)return;faits.add(a.getAttribute('href'));try{localStorage.setItem('tri-suppr',JSON.stringify([...faits]));}catch(_){}

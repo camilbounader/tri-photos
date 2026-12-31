@@ -283,8 +283,12 @@ function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('vu');clea
 async function charger(){
   const r = await (await fetch(B+'/donnees')).json();
   A = r.analyse; D = r.decisions; A.photos.forEach(p => PH[p.id] = p); RECUP = r.recup || {}; IA = r.ia || {};
-  A._envoi = r.envoi; A._deplacees = r.deplacees;
+  A._envoi = r.envoi; A._google = r.google; A._deplacees = r.deplacees;
   $('#titre').textContent = A.nom;
+  if(A._google==='premier_tri'){  // versions réduites : on trie, puis on télécharge ce qu'on garde
+    $('#b-export').textContent = 'Télécharger celles que je garde…';
+    for(const b of ['#b-ia','#b-envoi','#d-recup','#d-ia','#d-retouche']) $(b).style.display = 'none';
+  }
   const ia = {aucune:'sans IA (critères techniques)', clip:'IA : variété', 'clip+esthetique':'IA : note esthétique + variété'}[A.mode_ia];
   const reg = r.reglages_infos.modifie_le ? `réglages du ${r.reglages_infos.modifie_le}` : 'réglages par défaut';
   $('#sous').textContent = `${A.photos.length} photos · ${A.moments.length} moments · ${A.series.length} séries · ${ia} · ${reg}`;
@@ -599,6 +603,7 @@ const GROUPES = [
 const RATIOS = [['Libre',0],['Original',-1],['16:9',16/9],['9:16',9/16],['4:5',4/5],['1:1',1],['3:2',3/2]];
 
 async function ouvrirRecup(){
+  if(A._google==='premier_tri') return toast('Retouche possible après le téléchargement en pleine taille');
   const id = liste[idx];
   if(!modeRecup) history.pushState({v:'recup'},'');
   modeRecup = true; modeRogner = false; rOriginal = false; scene.classList.remove('zoom'); cacherCadre();
@@ -870,7 +875,7 @@ function fenetreExport(etat){
     <div class="ligne-export"><span>★ Meilleures : RAW original + JPEG retouché + formats</span><b>${c.meilleure}</b></div>
     <div class="ligne-export"><span>Dossier prêt pour Google Photos (meilleures + à garder)</span><b>${c.meilleure+c.garder}</b></div>
     <div class="ligne-export"><span>À supprimer (listées, non envoyées)</span><b>${c.supprimer}</b></div>
-    <p>Le dossier pour Google Photos contiendra ${envoi} (modifiable dans les Réglages). Tu n'auras plus qu'à le glisser sur photos.google.com.</p>`;
+    <p>Le dossier pour Google Photos contiendra ${A._google==='album'?'seulement les versions retouchées ou améliorées, car les originaux y sont déjà':envoi+' (modifiable dans les Réglages)'}. Tu n'auras plus qu'à le glisser sur photos.google.com.</p>`;
   if(etat && etat.etat==='en cours'){
     const pc = etat.total ? Math.round(100*etat.fait/etat.total) : 0;
     corps += `<div class="barre"><i style="width:${pc}%"></i></div><p>${esc(etat.message)} ${etat.fait}/${etat.total}</p>`;
@@ -904,7 +909,7 @@ async function suivre(){
   const maj=async()=>{const e=await (await fetch(B+'/export')).json();fenetreExport(e);if(e.etat!=='en cours')clearInterval(suivi);};
   await maj(); suivi=setInterval(maj,1000);
 }
-$('#b-export').onclick=async()=>{$('#v-export').classList.add('ouvert');const e=await (await fetch(B+'/export')).json();fenetreExport(e);if(e.etat==='en cours')suivre();};
+$('#b-export').onclick=async()=>{if(A._google==='premier_tri'){location.href='/google';return;}$('#v-export').classList.add('ouvert');const e=await (await fetch(B+'/export')).json();fenetreExport(e);if(e.etat==='en cours')suivre();};
 
 /* --- Actions groupées --- */
 $('#b-plus').onclick=()=>$('#v-plus').classList.add('ouvert');
