@@ -1,0 +1,112 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Dates et heures · Tri Photos</title>
+<link rel="icon" href="data:,"><style>
+:root{--fond:#0e1318;--carte:#141b22;--carte2:#212c37;--txt:#eef2f4;--doux:#9aa8b3;--ligne:#2a3642;--accent:#3f9a6e;--soleil:#ffb27f;--rouge:#ff9a86;--titre:"Bahnschrift","Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--fond);color:var(--txt);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1200px;margin:auto;padding:24px 16px 80px}
+a{color:inherit} h1{font-size:30px;margin:0 0 4px;font-family:var(--titre);text-transform:uppercase;letter-spacing:.05em}
+h2{font-size:15px;margin:28px 0 8px;text-transform:uppercase;letter-spacing:.08em;color:var(--doux)}
+.info{color:var(--doux);margin:4px 0} .bloc{background:var(--carte);border:1px solid var(--ligne);border-radius:12px;padding:14px 16px;margin:8px 0}
+button,.btn,select,input{font:inherit;color:var(--txt);background:var(--fond);border:1px solid var(--ligne);border-radius:8px;padding:7px 12px}
+button,.btn{cursor:pointer;text-decoration:none;display:inline-block} button:disabled{opacity:.45;cursor:default}
+.p{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.l{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--txt);color:var(--fond);padding:9px 16px;border-radius:99px;font-weight:600;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+.toast.vu{opacity:1}
+.barre{height:8px;background:var(--fond);border-radius:99px;overflow:hidden;margin:10px 0 0} .barre i{display:block;height:100%;background:var(--accent)}
+.album{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:9px 0;border-bottom:1px solid var(--ligne)} .album:last-child{border:0}
+.album span{min-width:0} .album small{display:block;color:var(--doux)} .album small.a,.alerte{color:var(--soleil)}
+.bande{display:flex;gap:6px;overflow-x:auto;padding:4px 2px 8px;margin:10px 0 4px}
+.v{flex:0 0 132px;padding:0;border:2px solid transparent;border-radius:9px;overflow:hidden;background:var(--fond);font-size:11.5px;color:var(--doux);text-align:left}
+.v img{width:100%;height:92px;object-fit:cover;display:block;background:#000} .v span{display:block;padding:4px 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.v.on{border-color:var(--soleil);color:var(--txt)}
+.serie h3{margin:0;font-size:17px} .alerte{margin:4px 0}
+.choix{border-top:1px solid var(--ligne);margin-top:12px;padding-top:12px} .choix h4{margin:0 0 6px;font-size:15px}
+.paire{display:grid;grid-template-columns:1fr 1fr;gap:6px;max-width:640px;margin:8px 0} .paire img{width:100%;border-radius:8px;display:block} .paire small{color:var(--doux)}
+.resultat{background:var(--carte2);border-radius:10px;padding:10px 14px;margin-top:10px}
+input[type=datetime-local]{color-scheme:dark} details{margin-top:12px} summary{cursor:pointer;color:var(--doux)}
+</style></head><body><main>
+<p style="margin:0 0 6px"><a href="/" style="color:var(--doux)">← Tri Photos</a> · <a href="/carte" style="color:var(--doux)">Carte des photos</a></p>
+<h1 id="titre">Dates et heures</h1><p class="info" id="intro"></p>
+<div id="tache"></div><div id="contenu"></div></main><div class="toast" id="toast"></div>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('vu');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('vu'),3500);}
+async function lire(u,c){const r=await fetch(u,c?{method:'POST',body:JSON.stringify(c)}:{});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.erreur||'Erreur');return j;}
+const essai=f=>async(...a)=>{try{await f(...a);}catch(e){toast(e.message);}};
+const mini=(s,i)=>`/s/${s}/mini/${encodeURIComponent(i)}.jpg`, grand=(s,i)=>`/s/${s}/original/${encodeURIComponent(i)}.jpg`;
+const fmt=t=>new Date(t*1000).toLocaleString('fr-FR',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+async function suivre(zone){for(;;){const t=await lire('/api/tache');if(t.etat!=='en cours'){zone.innerHTML='';if(t.etat==='erreur')toast(t.message);return t;}
+  zone.innerHTML=`<div class="bloc"><b>${esc(t.etape)}</b> ${esc(t.nom)} ${t.total?t.fait+'/'+t.total:''}<div class="barre"><i style="width:${t.total?100*t.fait/t.total:0}%"></i></div></div>`;await new Promise(r=>setTimeout(r,1000));}}
+
+const sid=new URLSearchParams(location.search).get('s');let E;
+const pl=(n,m)=>`${n} ${m}${n>1?'s':''}`;
+async function accueil(){
+  $('#intro').textContent="Photos dont la date, l'heure ou le lieu ne colle pas. Tu valides chaque correction ; tes originaux ne sont jamais modifiés.";
+  let j=await lire('/api/dates');
+  if(j.albums.some(a=>!a.lu)&&j.tache.etat!=='en cours'){await lire('/api/dates/lire',{});await suivre($('#tache'));j=await lire('/api/dates');}
+  else if(j.tache.type==='lieux'&&j.tache.etat==='en cours'){await suivre($('#tache'));j=await lire('/api/dates');}
+  const ligne=a=>`<div class="album"><span><b>${esc(a.nom)}</b> <small class="${a.alertes+a.lieux_faux?'a':''}">${a.lu?[a.alertes&&pl(a.alertes,'série')+' à vérifier',a.lieux_faux&&pl(a.lieux_faux,'lieu').replace('lieus','lieux')+' à vérifier',a.sans_date&&pl(a.sans_date,'photo')+' sans date',a.corrigees&&pl(a.corrigees,'série')+' recalée'+(a.corrigees>1?'s':'')].filter(Boolean).join(' · ')||'Rien à signaler':'Pas encore lu'}</small></span>
+    ${a.lu?`<a class="btn ${a.alertes?'p':''}" href="?s=${a.sid}">${a.alertes?'Corriger':'Ouvrir'}</a>`:''}</div>`;
+  j.albums.sort((a,b)=>(b.alertes+b.lieux_faux>0)-(a.alertes+a.lieux_faux>0)||b.date-a.date);
+  $('#contenu').innerHTML=j.albums.length?`<div class="bloc">${j.albums.map(ligne).join('')}</div>`:'<div class="bloc">Aucun album pour l\'instant. Trie d\'abord un dossier depuis l\'accueil.</div>';
+}
+async function album(){
+  try{E=await lire(`/s/${sid}/dates`);}catch(e){if(!/pas encore/.test(e.message))throw e;await lire('/api/dates/lire',{});await suivre($('#tache'));E=await lire(`/s/${sid}/dates`);}
+  $('#titre').textContent=E.nom;
+  $('#intro').innerHTML='<a href="/dates">Tous les albums</a> · Une série = les photos d\'un appareil prises sans que son horloge soit remise à zéro : un seul repère recale toute la série.';
+  E.series.forEach((x,k)=>{x.k=k;x.sel=x.sel||x.photos[0];});
+  const v=E.series.filter(x=>x.alertes.length&&!x.ignoree), c=E.series.filter(x=>x.corrigee&&!v.includes(x)), r=E.series.filter(x=>!v.includes(x)&&!c.includes(x));
+  $('#contenu').innerHTML=(v.length?`<h2>À vérifier · ${v.length}</h2>${v.map(carte).join('')}`:'<div class="bloc">Aucune date suspecte dans cet album.</div>')
+    +(c.length?`<h2>Recalées · ${c.length}</h2>${c.map(carte).join('')}`:'')
+    +(E.lieux_faux.length?`<h2>Lieux à vérifier</h2><div class="bloc">Ces photos sont situées très loin de celles prises juste avant et juste après : ${E.lieux_faux.map(esc).join(', ')}. Elles ne sont pas affichées à cet endroit. <a class="btn" href="/carte?s=${sid}&sans=1">Les placer sur la carte</a></div>`:'')
+    +(E.sans_date.length?`<h2>Sans date · ${E.sans_date.length}</h2><div class="bloc info">Images reçues ou réenregistrées : aucune date dans le fichier, l'appli utilise la date du fichier. ${E.sans_date.slice(0,8).map(esc).join(', ')}${E.sans_date.length>8?'…':''}</div>`:'')
+    +(r.length?`<details><summary>Séries sans problème (${r.length}) : les décaler quand même</summary>${r.map(carte).join('')}</details>`:'');
+}
+const vignettes=(ids,sel,k,ref)=>`<div class="bande">${ids.map(i=>`<button class="v ${i===sel?'on':''}" data-k="${k}" data-${ref?'ref':'sel'}="${esc(i)}"><img loading="lazy" src="${mini(sid,i)}" alt=""><span>${esc(i)}</span><span>${fmt(E.dates[i][0])}</span></button>`).join('')}</div>`;
+const local=t=>{const d=new Date(t*1000);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);};
+function bons(x){const a=x.appareil;return E.series.filter(y=>y.appareil!==a&&(!y.alertes.length||y.ignoree)).flatMap(y=>y.photos).sort((i,j)=>E.dates[i][0]-E.dates[j][0]);}
+function carte(x){
+  const b=x.bornes||[], R=x.rapprochement, B=bons(x);
+  return `<div class="bloc serie" id="serie-${x.k}"><div class="l" style="justify-content:space-between"><h3>${esc(x.appareil)} · ${pl(x.photos.length,'photo')}</h3><span class="info">${fmt(x.debut)} → ${fmt(x.fin)}</span></div>
+  ${x.alertes.map(a=>`<p class="alerte">${esc(a)}</p>`).join('')}
+  ${b[0]||b[1]?`<p class="info">D'après les numéros de fichiers, prise ${b[0]?'après le '+fmt(b[0]):''}${b[0]&&b[1]?' et ':''}${b[1]?'avant le '+fmt(b[1]):''}.</p>`:''}
+  ${vignettes(x.photos,x.sel,x.k)}
+  ${x.corrigee?`<div class="l"><span>Date recalée par toi.</span><button data-k="${x.k}" data-a="annuler">Revenir à la date de l'appareil</button></div>`:''}
+  ${x.proposition?`<div class="choix"><h4>Reprendre ${esc(x.proposition.source)}</h4><button data-k="${x.k}" data-dec="${x.proposition.decalage}">Voir le résultat</button></div>`:''}
+  ${x.alertes.length&&x.reperes?`<div class="choix"><h4>Avec les photos d'un autre appareil</h4>
+    <p class="info">L'appli cherche les mêmes paysages dans les ${x.reperes} photos bien datées de l'album (ton téléphone, par exemple).</p>
+    ${R?(R.rien?'<p class="alerte">Aucune scène commune trouvée. Utilise un repère ci-dessous.</p>':`<p class="${R.sur?'info':'alerte'}">${R.sur?`${R.accord} scènes différentes donnent la même heure, à quelques minutes près.`:'Une seule scène commune : vérifie bien qu\'elles ont été prises au même moment.'}</p>
+      ${R.paires.map(([a,c])=>`<div class="paire"><div><img src="${mini(sid,a)}" alt=""><small>${esc(a)}</small></div><div><img src="${mini(sid,c)}" alt=""><small>${esc(c)} · ${fmt(E.dates[c][0])}</small></div></div>`).join('')}
+      <button class="${R.sur?'p':''}" data-k="${x.k}" data-dec="${R.decalage}">Voir le résultat</button> `):''}<button data-k="${x.k}" data-a="chercher">${R?'Chercher à nouveau':'Chercher'}</button></div>`:''}
+  <div class="choix"><h4>Avec une heure que tu connais</h4><p class="info">Clique sur une photo de la bande ci-dessus, puis donne sa vraie date. Un panneau, une horloge ou l'heure du sommet suffisent.</p>
+    <div class="l"><b data-nom="${x.k}">${esc(x.sel)}</b><input type="datetime-local" id="d-${x.k}" aria-label="Vraie date de cette photo" value="${local(E.repere&&x.alertes.length?E.repere:E.dates[x.sel][0])}">
+    <button data-k="${x.k}" data-a="manuel">Voir le résultat</button><a class="btn" data-lien="${x.k}" target="_blank" href="${grand(sid,x.sel)}">Agrandir</a></div>
+    ${B.length?`<details><summary>Reprendre l'heure d'une photo d'un autre appareil, prise au même moment</summary>${vignettes(B,null,x.k,true)}</details>`:''}</div>
+  <div id="r-${x.k}"></div>
+  <div class="choix l">${x.alertes.length?`<button data-k="${x.k}" data-a="ignorer">La date est bonne, ne plus signaler</button>`:x.ignoree?`<button data-k="${x.k}" data-a="signaler">Signaler à nouveau</button>`:''}
+    <button data-k="${x.k}" data-a="couper" title="Si l'horloge est repartie à zéro au milieu de la série">Séparer la série à partir de la photo choisie</button></div></div>`;
+}
+async function apercu(x,dec){
+  const v=await lire(`/s/${sid}/dates_verifier`,{ids:x.photos,decalage:dec});
+  $('#r-'+x.k).innerHTML=`<div class="resultat"><b>${pl(x.photos.length,'photo')} : ${fmt(v.debut)} → ${fmt(v.fin)}</b>${v.alertes.map(a=>`<p class="alerte">${esc(a)}</p>`).join('')}
+    <div class="l" style="margin-top:8px"><button class="p" data-k="${x.k}" data-appliquer="${dec}">Appliquer à la série</button></div></div>`;
+  $('#r-'+x.k).scrollIntoView({block:'nearest',behavior:'smooth'});
+}
+const recharger=async()=>{const y=scrollY;await album();scrollTo(0,y);};
+$('#contenu').addEventListener('click',essai(async e=>{
+  const b=e.target.closest('button[data-k]');if(!b)return;const x=E.series[b.dataset.k], a=b.dataset.a, env=(quoi,c)=>lire(`/s/${sid}/${quoi}`,{ids:x.photos,...c});
+  if(b.dataset.sel){x.sel=b.dataset.sel;b.parentElement.querySelectorAll('.v').forEach(v=>v.classList.toggle('on',v===b));$(`[data-nom="${x.k}"]`).textContent=x.sel;$(`[data-lien="${x.k}"]`).href=grand(sid,x.sel);$('#r-'+x.k).innerHTML='';return;}
+  if(b.dataset.ref){$('#d-'+x.k).value=local(E.dates[b.dataset.ref][0]);x.exact=E.dates[b.dataset.ref][0];return apercu(x,Math.round(x.exact-E.dates[x.sel][1]));}
+  if(b.dataset.dec)return apercu(x,+b.dataset.dec);
+  if(b.dataset.appliquer){await env('dates',{decalage:+b.dataset.appliquer});toast('Série recalée');return recharger();}
+  if(a==='manuel'){const t=new Date($('#d-'+x.k).value).getTime()/1000;if(!t)throw new Error('Donne une date et une heure.');return apercu(x,Math.round(t-Math.floor(E.dates[x.sel][1]/60)*60));}
+  if(a==='annuler'){await env('dates',{decalage:0});return recharger();}
+  if(a==='ignorer'||a==='signaler'){await env('dates_ignorer',{oui:a==='ignorer'});return recharger();}
+  if(a==='couper'){if(x.sel===x.photos[0])throw new Error('Choisis d\'abord la première photo prise après la remise à zéro.');await lire(`/s/${sid}/dates_couper`,{ids:[x.sel]});return recharger();}
+  if(a==='chercher'){await env('dates_rapprocher');b.disabled=true;const t=await suivre($('#tache'));if(t.etat==='termine')await recharger();else b.disabled=false;}
+}));
+essai(sid?album:accueil)();
+</script></body></html>

@@ -22,6 +22,8 @@ import zlib
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
+import dates_lieux
+
 NOM_DEST = "Albums Google Photos"
 EXT_VIDEO = {".mp4", ".mov", ".m4v", ".avi", ".3gp", ".mkv", ".webm", ".mts", ".m2ts", ".mpg", ".wmv", ".mp", ".mv"}
 SUFFIXES_MODIFIE = ("-modifié", "-modifie", "-edited", "-bearbeitet", "-editado", "-modificato")
@@ -169,7 +171,14 @@ def _lire_fiche(element):
             d = json.loads(fh.read().decode("utf-8"))
         t = int((d.get("photoTakenTime") or {}).get("timestamp") or 0)
         url = str(d.get("url") or "")
-        return {"date": t or None, "url": url if url.startswith("https://photos.google.com/") else ""}
+        infos = {"date": t or None, "url": url if url.startswith("https://photos.google.com/") else ""}
+        for cle in ("geoDataExif", "geoData"):  # position de l'appareil, sinon celle connue de Google
+            g = d.get(cle) or {}
+            lieu = dates_lieux.coordonnees_valides(g.get("latitude"), g.get("longitude"))
+            if lieu:
+                infos["lieu"] = lieu
+                break
+        return infos
     except Exception:
         return {}
 

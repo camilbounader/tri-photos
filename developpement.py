@@ -16,6 +16,7 @@ import numpy as np
 from PIL import Image
 
 import config_tri
+import dates_lieux
 from analyse import (appliquer_orientation, image_integree, orientation_raw, ouvrir_rgb,
                      redimensionner, rawpy, tourner)
 
@@ -428,7 +429,8 @@ def aire_conservee(W, H, largeur, hauteur):
     return (H * ratio * H) / (W * H) if W / H > ratio else (W * W / ratio) / (W * H)
 
 
-def exif_pour_export(p):
+def exif_pour_export(p, avec_lieu=False):
+    """avec_lieu : seulement pour les copies destinées à Google Photos, pas pour Instagram ni les fonds."""
     ex = Image.Exif()
     d = datetime.fromtimestamp(p["date"]).strftime("%Y:%m:%d %H:%M:%S")
     ex[0x0132] = d
@@ -440,12 +442,26 @@ def exif_pour_export(p):
     ifd = ex.get_ifd(0x8769)
     ifd[0x9003] = d  # date de prise de vue : Google Photos s'en sert pour le classement
     ifd[0x9004] = d
+    if avec_lieu and p.get("lieu"):
+        ex.get_ifd(0x8825).update(dates_lieux.gps_exif(p["lieu"]))
     return ex.tobytes()
 
 
 def sauver_jpeg(img, chemin, exif):
     Image.fromarray(img).save(chemin, quality=CONFIG["qualite_jpeg"], subsampling=0,
                               optimize=True, exif=exif)
+
+
+def changer_exif(jpeg: bytes, exif: bytes) -> bytes:
+    """Remplace l'en-tête EXIF d'un JPEG créé par l'appli, sans toucher à l'image."""
+    morceaux, i = [b"\xff\xd8"], 2
+    morceaux.append(b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif)
+    while jpeg[i] == 0xFF and jpeg[i + 1] != 0xDA:
+        n = 2 + int.from_bytes(jpeg[i + 2:i + 4], "big")
+        if not (jpeg[i + 1] == 0xE1 and jpeg[i + 4:i + 10] == b"Exif\0\0"):
+            morceaux.append(jpeg[i:i + n])
+        i += n
+    return b"".join(morceaux) + jpeg[i:]
 
 
 def lier(source, dest):
@@ -459,19 +475,28 @@ def lier(source, dest):
         shutil.copy2(source, dest)
 
 
+def deposer(p, source, dest):
+    """Fichier d'origine dans un dossier d'export : lien si la date est bonne, sinon copie avec la date
+    corrigée (Google Photos classe d'après la date écrite dans le fichier). L'original reste intact."""
+    if p.get("decalage"):
+        dates_lieux.copier_datee(source, dest, p["decalage"])
+    else:
+        lier(source, dest)
+
+
 def exporter_meilleure(p, dossier_meilleures, dossiers_formats):
     """Pour une meilleure : RAW original intact + JPEG retouché pleine résolution,
     puis les formats adaptés (fonds d'écran, Instagram)."""
     for cle in ("raw", "jpg"):
         f = p.get(cle)
         if f and os.path.exists(f):
-            lier(f, os.path.join(dossier_meilleures, os.path.basename(f)))
+            deposer(p, f, os.path.join(dossier_meilleures, os.path.basename(f)))
     lin, est_raw = charger_lineaire(p)
     img = developper_photo(p, lin, est_raw)
     del lin
     exif = exif_pour_export(p)
     nom = p["id"] + ".jpg"
-    sauver_jpeg(img, os.path.join(dossier_meilleures, p["id"] + "_retouche.jpg"), exif)
+    sauver_jpeg(img, os.path.join(dossier_meilleures, p["id"] + "_retouche.jpg"), exif_pour_export(p, avec_lieu=True))
     crees = []
     H, W = img.shape[:2]
     sal = None
@@ -495,12 +520,12 @@ def exporter_copie_retouchee(p, dossier):
     img = developper_photo(p, lin, est_raw)
     del lin
     chemin = os.path.join(dossier, p["id"] + "_retouche.jpg")
-    sauver_jpeg(img, chemin, exif_pour_export(p))
+    sauver_jpeg(img, chemin, exif_pour_export(p, avec_lieu=True))
     return chemin
 
 
 def exporter_retouchee_simple(p, dossier):
     lin, est_raw = charger_lineaire(p)
     img = developper_photo(p, lin, est_raw)
-    sauver_jpeg(img, os.path.join(dossier, p["id"] + ".jpg"), exif_pour_export(p))
+    sauver_jpeg(img, os.path.join(dossier, p["id"] + ".jpg"), exif_pour_export(p, avec_lieu=True))
     return p["id"]

@@ -13,6 +13,8 @@ aucune photo n'est envoyée sur internet, et ça marche hors connexion une fois 
 - Export : meilleures en **RAW original + JPEG retouché**, fonds d'écran PC et téléphone, Instagram, et un dossier prêt pour **Google Photos** avec seulement les photos gardées
 - Lit les RAW Nikon (NEF), Canon, Sony, Fuji, Olympus, Panasonic, DNG, et les JPEG, PNG, WebP et HEIC
 - **Export Google Photos** : lit les archives Google Takeout sans les décompresser et range les photos par album ; repère aussi les captures d'écran et les copies de moins bonne qualité
+- **Dates** : repère les séries mal datées (horloge repartie à l'an 2000 quand la batterie est vide, date dans le futur, plein jour en pleine nuit) et les recale d'un coup, d'après une heure que tu connais ou les photos du téléphone
+- **Carte** des photos : GPS du téléphone, lieu estimé pour l'appareil photo d'après les photos prises au même moment, ou placé à la main
 - **Amélioration IA** en pleine taille : « ✨ Améliorer les meilleures » repère celles qui ont du grain ou un léger flou (anciens téléphones) et propose une version corrigée ; tu compares avant/après (touche **I**) et tu gardes ou refuses. L'original n'est jamais modifié
 - **Fonds d'écran** téléphone et PC : meilleures photos rognées à la taille de l'écran, grain et léger flou corrigés par une IA locale (Real-ESRGAN)
 
@@ -50,6 +52,16 @@ Les mises à jour s'installent toutes seules au lancement quand il y a internet.
 3. Ouvre chaque album et valide les suggestions.
 4. **Fonds d'écran** : règle tes écrans, choisis les albums, puis « Créer ». « Retirer » range un fond dans `Écartés`.
 5. **Suppressions** : un lien direct vers chaque photo à supprimer en ligne, à faire à la main (Google ne permet pas aux applis de supprimer).
+
+## Corriger les dates et voir la carte
+
+1. Accueil, **Dates** : les albums avec un problème sont en haut. Clique sur « Corriger ».
+2. Si l'album contient aussi des photos de téléphone, « Chercher » compare les paysages et propose l'heure. Sinon, choisis une photo dont tu connais l'heure et donne-la : les écarts entre photos étant justes, toute la série suit.
+3. Regarde le résultat, puis « Appliquer ». « Revenir à la date de l'appareil » annule.
+4. Exporte ou envoie : les **copies** portent la bonne date, donc Google Photos les classe au bon endroit. L'image n'est pas recompressée et tes originaux ne changent pas.
+5. Accueil, **Carte** : clique sur une vignette pour valider un lieu estimé ou replacer des photos. Un lieu validé est écrit dans les JPEG retouchés, pas dans les copies des originaux.
+
+Le fond de carte a besoin d'internet : le serveur de cartes (OpenStreetMap ou IGN) voit la zone affichée, jamais tes photos.
 
 ## Tests
 
