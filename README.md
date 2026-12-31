@@ -73,6 +73,18 @@ Accueil, **Depuis Google Photos…** : la page explique l'accès Google à crée
 
 Le fond de carte a besoin d'internet : le serveur de cartes (OpenStreetMap ou IGN) voit la zone affichée, jamais tes photos.
 
+## Version téléphone (Android, Chrome)
+
+Dossier `telephone/` : une appli web installable, indépendante de l'appli PC. Tout le calcul se fait sur le téléphone, hors connexion après la première ouverture.
+
+- Ouvre une **carte SD** (adaptateur USB) ou un **album du téléphone**, RAW Nikon compris (elle utilise la grande image JPEG rangée dans le RAW, pas les données du capteur)
+- Propose les ratées, les semblables et les meilleures avec les règles de l'appli PC, sans CLIP ni note esthétique
+- Copie les photos gardées, corrige la date des copies si l'appareil est revenu à l'an 2000, supprime **seulement** les photos validées (définitif, sans corbeille)
+- Retouche, recadre à la taille de l'écran et améliore par IA (Real-ESRGAN) ; l'original n'est jamais modifié
+- Sur iPhone : photos choisies une par une, copies à télécharger ou partager, pas de suppression
+
+Après un changement dans `telephone/`, lance `python3 outils/version_telephone.py` : c'est ce qui met à jour les téléphones.
+
 ## Tests
 
 `python -m unittest discover tests`
