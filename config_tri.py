@@ -131,6 +131,14 @@ SCHEMA = {
     "min_aire_recadrage": (0.6, "Recadrage maximum",
                            "Un format n'est créé que s'il garde au moins cette part de la photo "
                            "(0,6 = 60 %). Évite les recadrages qui zooment trop.", 0.3, 0.95, 0.05, "Export"),
+    "force_ia_fonds": (0.7, "Force de l'amélioration IA",
+                       "Grain, léger flou et agrandissement. 0 = aucune, 1 = maximum (peut donner un rendu lissé). "
+                       "Une photo déjà nette et propre n'est pas modifiée.", 0.0, 1.0, 0.05, "Fonds d'écran"),
+    "sujet_min_autre_orientation": (
+        0.6, "Exigence pour l'autre orientation",
+        "Une photo horizontale ne devient un fond de téléphone (et inversement pour le PC) que si le recadrage "
+        "garde au moins cette part du sujet. Plus haut = moins de photos, mais mieux cadrées.",
+        0.3, 0.95, 0.05, "Fonds d'écran"),
 }
 
 # Choix à options : clé -> (défaut, libellé, explication, {valeur: libellé})

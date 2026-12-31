@@ -13,10 +13,10 @@ from datetime import datetime
 
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image
 
 import config_tri
-from analyse import (appliquer_orientation, image_integree, orientation_raw,
+from analyse import (appliquer_orientation, image_integree, orientation_raw, ouvrir_rgb,
                      redimensionner, rawpy, tourner)
 
 CONFIG, _ = config_tri.charger()
@@ -133,8 +133,7 @@ def charger_lineaire(p, demi_taille=False, taille_max=None):
             rgb16 = redimensionner(rgb16, taille_max)
         lin, est_raw = rgb16.astype(np.float32) / 65535.0, True
     else:
-        with Image.open(p["jpg"]) as im:
-            rgb = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+        rgb = ouvrir_rgb(p["jpg"])
         if demi_taille:
             rgb = redimensionner(rgb, max(rgb.shape[:2]) // 2)
         if taille_max:
@@ -356,8 +355,7 @@ def apercu_original(p, chemin_cache):
         return chemin_cache
     img = None
     if p.get("jpg"):
-        with Image.open(p["jpg"]) as im:
-            img = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+        img = ouvrir_rgb(p["jpg"])
     elif p.get("raw") and rawpy is not None:
         with rawpy.imread(p["raw"]) as raw:
             try:
@@ -398,8 +396,8 @@ def carte_saillance(rgb: np.ndarray) -> np.ndarray:
     return sal * 0.5 + centre * 0.5
 
 
-def recadrer(rgb, sal, largeur, hauteur):
-    H, W = rgb.shape[:2]
+def cadre(W, H, sal, largeur, hauteur):
+    """Rectangle (x, y, l, h) au format demandé qui garde le plus d'intérêt, le plus grand possible."""
     ratio = largeur / hauteur
     cw, ch = (round(H * ratio), H) if W / H > ratio else (W, round(W / ratio))
     sh, sw = sal.shape
@@ -414,6 +412,11 @@ def recadrer(rgb, sal, largeur, hauteur):
                 meilleur, pos = s, (x0, y0)
     x = min(max(0, round(pos[0] / fx)), W - cw)
     y = min(max(0, round(pos[1] / fy)), H - ch)
+    return x, y, cw, ch
+
+
+def recadrer(rgb, sal, largeur, hauteur):
+    x, y, cw, ch = cadre(rgb.shape[1], rgb.shape[0], sal, largeur, hauteur)
     crop = rgb[y:y + ch, x:x + cw]
     if cw > largeur:
         return cv2.resize(crop, (largeur, hauteur), interpolation=cv2.INTER_AREA)

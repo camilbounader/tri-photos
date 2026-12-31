@@ -1,0 +1,46 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Suppressions · Tri Photos</title>
+<link rel="icon" href="data:,"><style>
+:root{--fond:#0e1318;--carte:#141b22;--carte2:#212c37;--txt:#eef2f4;--doux:#9aa8b3;--ligne:#2a3642;--accent:#3f9a6e;--soleil:#ffb27f;--rouge:#ff9a86;--titre:"Bahnschrift","Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--fond);color:var(--txt);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1200px;margin:auto;padding:24px 16px 80px}
+a{color:inherit} h1{font-size:30px;margin:0 0 4px;font-family:var(--titre);text-transform:uppercase;letter-spacing:.05em}
+h2{font-size:15px;margin:28px 0 8px;text-transform:uppercase;letter-spacing:.08em;color:var(--doux)}
+.info{color:var(--doux);margin:4px 0} .bloc{background:var(--carte);border:1px solid var(--ligne);border-radius:12px;padding:14px 16px;margin:8px 0}
+button,.btn,select,input{font:inherit;color:var(--txt);background:var(--fond);border:1px solid var(--ligne);border-radius:8px;padding:7px 12px}
+button,.btn{cursor:pointer;text-decoration:none;display:inline-block} button:disabled{opacity:.45;cursor:default}
+.p{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.l{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--txt);color:var(--fond);padding:9px 16px;border-radius:99px;font-weight:600;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+.toast.vu{opacity:1}
+.grille{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(150px,1fr))}
+.s{background:var(--carte);border:1px solid var(--ligne);border-radius:10px;overflow:hidden;font-size:12.5px;color:var(--doux)}
+.s img{width:100%;aspect-ratio:1;object-fit:contain;display:block;background:#000} .s a.g{display:block;text-align:center;margin:0 8px 8px;padding:5px}
+.s p{margin:6px 8px;overflow-wrap:anywhere} .s.fait{opacity:.35}
+ol{padding-left:20px;color:var(--doux)}
+</style></head><body><main>
+<p style="margin:0 0 6px"><a href="/" style="color:var(--doux)">← Tri Photos</a></p>
+<h1>Suppressions en ligne</h1><p class="info">Les photos de ton export Google que tu as marquées « à supprimer ». L'appli ne supprime rien : Google ne le permet pas aux applis, tu le fais toi-même.</p>
+<div class="bloc"><ol style="margin:0"><li>Clique sur « Ouvrir » : la photo s'affiche dans Google Photos, avec ton compte.</li>
+<li>Vérifie-la, puis mets-la à la corbeille (icône poubelle).</li>
+<li>Google la garde dans sa corbeille avant de l'effacer pour de bon : tu peux encore changer d'avis.</li></ol></div>
+<label class="l"><input type="checkbox" id="cacher"> Cacher celles déjà ouvertes</label>
+<div id="liste"></div></main>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let faits=new Set(),L=[];try{faits=new Set(JSON.parse(localStorage.getItem('tri-suppr')||'[]'));}catch(e){}
+function rendre(){
+  $('#liste').innerHTML=L.map(a=>{
+    if(!a.vu)return `<h2>${esc(a.nom)} · ${a.photos.length}</h2><div class="bloc">Suggestions pas encore vérifiées. <a class="btn" href="/s/${a.sid}/">Vérifier cet album</a></div>`;
+    const ph=a.photos.filter(p=>!$('#cacher').checked||!faits.has(p.url));
+    return `<h2>${esc(a.nom)} · ${a.photos.length}</h2><div class="grille">${ph.map(p=>`<div class="s ${p.url&&faits.has(p.url)?'fait':''}"><img loading="lazy" src="/s/${a.sid}/mini/${encodeURIComponent(p.id)}.jpg" alt="">
+      <p>${esc(p.nom)}<br>${esc(p.raison)}</p>${p.url?`<a class="btn g" target="_blank" rel="noopener" href="${esc(p.url)}">Ouvrir</a>`:'<p>Lien absent : cherche-la par sa date.</p>'}</div>`).join('')}</div>`;}).join('')
+    ||'<div class="bloc">Rien à supprimer pour l\'instant. Importe un export Google Photos et trie tes albums depuis l\'accueil.</div>';
+}
+$('#cacher').onchange=rendre;
+$('#liste').addEventListener('click',e=>{const a=e.target.closest('a.g');if(!a)return;faits.add(a.getAttribute('href'));try{localStorage.setItem('tri-suppr',JSON.stringify([...faits]));}catch(_){}
+  a.closest('.s').classList.add('fait');});
+fetch('/api/suppressions').then(r=>r.json()).then(j=>{L=j;rendre();});
+</script></body></html>
