@@ -1,0 +1,11 @@
+{
+  "id": "./", "name": "Tri Photos", "short_name": "Tri Photos", "lang": "fr",
+  "description": "Trier, retoucher et recadrer ses photos sur le téléphone, sans internet.",
+  "start_url": "./", "scope": "./", "display": "standalone",
+  "background_color": "#0e1318", "theme_color": "#0e1318",
+  "icons": [
+    { "src": "icone-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icone-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icone-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

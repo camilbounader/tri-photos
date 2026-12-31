@@ -1,0 +1,6 @@
+ONNX Runtime Web (dossier ort/) : Copyright (c) Microsoft Corporation, licence MIT.
+https://github.com/microsoft/onnxruntime/blob/main/LICENSE
+
+Real-ESRGAN, modèle « realesr-general-x4v3 » converti au format ONNX (dossier modeles/) :
+Copyright (c) 2021, Xintao Wang, licence BSD 3-Clause.
+https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE

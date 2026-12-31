@@ -20,7 +20,7 @@ from pathlib import Path
 DEPOT = "camilbounader/tri-photos"
 DOSSIER_APPLI = Path(__file__).resolve().parent
 FICHIER_VERSION = DOSSIER_APPLI / "VERSION"
-A_IGNORER = {"installer.ps1", "README.md", ".gitignore", "tests"}
+A_IGNORER = {"installer.ps1", "README.md", ".gitignore", ".nojekyll", "tests", "telephone"}
 
 
 def lire(url, timeout):
