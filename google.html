@@ -1,0 +1,90 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Google Photos · Tri Photos</title>
+<link rel="icon" href="data:,"><style>
+:root{--fond:#0e1318;--carte:#141b22;--carte2:#212c37;--txt:#eef2f4;--doux:#9aa8b3;--ligne:#2a3642;--accent:#3f9a6e;--soleil:#ffb27f;--rouge:#ff9a86;--titre:"Bahnschrift","Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--fond);color:var(--txt);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1200px;margin:auto;padding:24px 16px 80px}
+a{color:inherit} h1{font-size:30px;margin:0 0 4px;font-family:var(--titre);text-transform:uppercase;letter-spacing:.05em}
+h2{font-size:15px;margin:28px 0 8px;text-transform:uppercase;letter-spacing:.08em;color:var(--doux)}
+.info{color:var(--doux);margin:4px 0} .bloc{background:var(--carte);border:1px solid var(--ligne);border-radius:12px;padding:14px 16px;margin:8px 0}
+button,.btn,select,input{font:inherit;color:var(--txt);background:var(--fond);border:1px solid var(--ligne);border-radius:8px;padding:7px 12px}
+button,.btn{cursor:pointer;text-decoration:none;display:inline-block} button:disabled{opacity:.45;cursor:default}
+.p{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.l{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--txt);color:var(--fond);padding:9px 16px;border-radius:99px;font-weight:600;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+.toast.vu{opacity:1}
+.barre{height:8px;background:var(--fond);border-radius:99px;overflow:hidden;margin:10px 0} .barre i{display:block;height:100%;background:var(--accent)}
+.album{display:flex;gap:14px;align-items:center;flex-wrap:wrap} .album img{width:110px;aspect-ratio:4/3;object-fit:cover;border-radius:8px;background:var(--carte2)}
+.album div{flex:1 1 220px;min-width:0} .album .l{flex:0 1 auto} .album small{color:var(--doux)} .rouge{color:var(--rouge)} .soleil{color:var(--soleil)}
+details{color:var(--doux)} summary{cursor:pointer} li{margin:6px 0} li a{color:var(--soleil)} #nom{flex:1;min-width:200px}
+</style></head><body><main>
+<p style="margin:0 0 6px"><a href="/" style="color:var(--doux)">← Tri Photos</a></p>
+<h1>Google Photos</h1><p class="info">Tu choisis des photos, tu les tries sur des versions réduites, puis seules celles que tu gardes sont téléchargées en pleine taille. L'appli ne peut rien modifier ni supprimer en ligne.</p>
+<div id="etat"></div>
+<h2>1. Ton compte</h2><div class="bloc" id="compte"></div>
+<h2>2. Choisir les photos d'un album</h2><div class="bloc"><div id="choix">
+<div class="l"><input id="nom" placeholder="Nom de l'album, par exemple Pyrénées octobre" aria-label="Nom de l'album"><button class="p" id="choisir">Choisir dans Google Photos</button></div>
+<p class="info">La fenêtre de Google montre tes photos récentes, pas la liste des albums : tape le nom de l'album dans sa recherche, sélectionne ses photos, puis valide. 2000 photos au maximum par sélection. Pour compléter un album, recommence avec le même nom.</p></div>
+<div id="attente" hidden></div></div>
+<h2>3. Premier tri, puis téléchargement</h2><div id="albums"></div>
+</main><div class="toast" id="toast"></div>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const surTel=!['127.0.0.1','localhost'].includes(location.hostname);
+let E, suivi=null, alerte=new URLSearchParams(location.search).get('erreur')||'', rendus={};
+if(alerte)history.replaceState(null,'','/google');
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('vu');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('vu'),4500);}
+async function post(u,c){const r=await fetch('/api/google/'+u,{method:'POST',body:JSON.stringify(c||{})});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.erreur||'Erreur');return j;}
+const essai=f=>async(...a)=>{try{await f(...a);}catch(e){toast(e.message);}};
+const mettre=(id,h)=>{if(rendus[id]!==h){rendus[id]=h;$('#'+id).innerHTML=h;}};
+async function charger(){
+  clearTimeout(suivi);
+  try{E=await(await fetch('/api/google')).json();if(E.erreur)alerte=E.erreur;rendre();}catch(e){}
+  clearTimeout(suivi);suivi=setTimeout(charger,E?.tache.etat==='en cours'?1500:E?.attente?2500:8000);
+}
+const ETAPES=`<ol>
+<li><a target="_blank" rel="noopener" href="https://console.cloud.google.com/projectcreate">Crée un projet</a> (nom : Tri Photos), avec le compte Google de tes photos.</li>
+<li><a target="_blank" rel="noopener" href="https://console.cloud.google.com/apis/library/photospicker.googleapis.com">Active « Google Photos Picker API »</a> dans ce projet.</li>
+<li><a target="_blank" rel="noopener" href="https://console.cloud.google.com/auth/overview">Configure l'écran de connexion</a> : nom Tri Photos, ton e-mail, audience « Externe ».</li>
+<li><a target="_blank" rel="noopener" href="https://console.cloud.google.com/auth/audience">Dans « Audience »</a>, ajoute ton adresse Gmail comme utilisateur test.</li>
+<li><a target="_blank" rel="noopener" href="https://console.cloud.google.com/auth/clients/create">Crée un client</a> de type « Application de bureau » et télécharge son fichier JSON.</li>
+<li>Choisis ce fichier ici. Il reste sur ce PC.</li></ol>`;
+function rendre(){
+  const t=E.tache, occupe=t.etat==='en cours';let h='';
+  if(alerte)h+=`<div class="bloc rouge">${esc(alerte)}</div>`;
+  if(occupe)h+=`<div class="bloc"><b>${esc(t.nom)} · ${esc(t.etape)}</b> ${t.total?`${t.fait}/${t.total}`:''} ${esc(t.message)}<div class="barre"><i style="width:${t.total?100*t.fait/t.total:0}%"></i></div></div>`;
+  else if(t.type==='google')h+=`<div class="bloc"><p style="margin:0 0 10px" class="${t.etat==='erreur'?'rouge':''}">${esc(t.nom)} : ${esc(t.message)}</p><div class="l">${t.sid?`<a class="btn p" href="/s/${t.sid}/">Ouvrir le tri</a>`:''}${E.reessayer?'<button data-a="reessayer">Réessayer</button>':''}</div></div>`;
+  mettre('etat',h);
+  const fichier=l=>`<label class="btn">${l}<input type="file" id="fichier" accept=".json,application/json" hidden></label>`;
+  mettre('compte',surTel?`<p class="info">${E.connecte?'Compte connecté.':'La connexion se fait depuis le PC.'}</p>`:
+    E.connecte?`<div class="l"><b>Compte connecté</b><button data-a="deconnecter">Déconnecter</button></div>`:
+    E.client?`<div class="l"><button class="p" data-a="connecter">Connecter mon compte Google</button>${fichier('Changer de fichier d\'accès')}</div>
+      <p class="info">Google prévient que l'appli n'est pas validée : c'est normal, c'est la tienne. Clique sur « Continuer ». Tant que ton projet est en mode test, Google redemande cette connexion tous les 7 jours.</p>`:
+    `<b>À faire une seule fois, environ 10 minutes</b>${ETAPES}<div class="l">${fichier('Choisir le fichier d\'accès…')}</div>`);
+  $('#choisir').disabled=!E.connecte||occupe||surTel;$('#nom').disabled=surTel;
+  $('#choix').hidden=!!E.attente;$('#attente').hidden=!E.attente;
+  mettre('attente',E.attente?`<b>${esc(E.attente.nom)} : en attente de ta sélection</b><p class="info">Choisis tes photos dans l'onglet de Google et valide. L'import démarre ensuite tout seul, laisse cette page ouverte.</p>
+    <div class="l"><a class="btn" target="_blank" rel="noopener" href="${esc(E.attente.url)}">Rouvrir la fenêtre de Google</a><button data-a="annuler">Annuler</button></div>`:'');
+  const jour=x=>new Date(x*1000).toLocaleString('fr-FR',{weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'});
+  mettre('albums',E.albums.map(a=>{
+    const perime=a.expire&&a.expire*1000<Date.now();
+    return `<div class="bloc album">${a.couverture?`<img src="/s/${a.sid}/mini/${encodeURIComponent(a.couverture)}.jpg" alt="">`:''}<div><b>${esc(a.nom)}</b><br>
+      <small>${a.n} photos · ${a.gardees} gardées · ${a.supprimer} à supprimer</small>
+      ${a.final?'<br><small>Pleine taille téléchargée. Si tu gardes d\'autres photos, relance pour les ajouter.</small>':a.expire?`<br><small class="${perime?'soleil':''}">${perime?'Sélection expirée : refais-la avec le même nom d\'album, tes choix sont gardés.':'À télécharger avant '+jour(a.expire)+'.'}</small>`:''}</div>
+      <div class="l"><a class="btn ${a.vu?'':'p'}" href="/s/${a.sid}/">Premier tri</a>
+      <button class="${a.vu&&!a.final?'p':''}" data-a="telecharger" data-sid="${a.sid}" ${!a.vu||!a.gardees||occupe?'disabled':''} title="${a.vu?'':'Fais d\'abord le premier tri'}">Télécharger les ${a.gardees} gardées</button>
+      ${a.final?`<a class="btn p" href="/s/${a.final}/">Deuxième tri</a>`:''}${a.supprimer&&a.vu?'<a class="btn" href="/suppressions">Supprimer en ligne</a>':''}</div></div>`;}).join('')||'<div class="bloc info">Tes albums importés apparaîtront ici.</div>');
+}
+document.addEventListener('click',essai(async e=>{const b=e.target.closest('button[data-a]');if(!b)return;const a=b.dataset.a;
+  if(a==='deconnecter'&&!confirm('Déconnecter ton compte Google de Tri Photos ?'))return;
+  alerte='';const r=await post(a,{sid:b.dataset.sid});if(a==='connecter'){location.href=r.url;return;}await charger();}));
+document.addEventListener('change',essai(async e=>{if(e.target.id!=='fichier'||!e.target.files[0])return;const f=e.target.files[0];e.target.value='';
+  await post('client',{texte:await f.text()});toast('Accès enregistré');await charger();}));
+$('#choisir').onclick=essai(async()=>{const nom=$('#nom').value.trim();if(!nom)return toast('Donne un nom à cet album');
+  alerte='';const w=window.open('','_blank');  // ouvert tout de suite, sinon le navigateur bloque la fenêtre
+  try{const r=await post('choisir',{nom});if(w){w.opener=null;w.location=r.url;}}catch(x){if(w)w.close();throw x;}
+  await charger();});
+charger();
+</script></body></html>

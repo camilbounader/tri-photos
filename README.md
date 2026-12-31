@@ -1,7 +1,7 @@
 # Tri Photos
 
 Aide au tri des photos d'une sortie (montagne, voyage…), **100 % locale et gratuite** :
-aucune photo n'est envoyée sur internet, et ça marche hors connexion une fois installé.
+aucune photo n'est envoyée sur internet par l'appli, et ça marche hors connexion une fois installé.
 
 - Importe la carte SD, repère les photos **floues, noires ou cramées sans espoir** (en lisant les vraies données du capteur RAW)
 - Regroupe les **rafales et photos similaires**, propose les **meilleures** (IA locale : note esthétique + variété des scènes)
@@ -12,6 +12,7 @@ aucune photo n'est envoyée sur internet, et ça marche hors connexion une fois 
 - **Sélection multiple** (clic, Maj+clic, tout un moment) puis **Envoyer sur Google Photos** : un dossier avec seulement ces photos, et Google Photos s'ouvre pour les y glisser
 - Export : meilleures en **RAW original + JPEG retouché**, fonds d'écran PC et téléphone, Instagram, et un dossier prêt pour **Google Photos** avec seulement les photos gardées
 - Lit les RAW Nikon (NEF), Canon, Sony, Fuji, Olympus, Panasonic, DNG, et les JPEG, PNG, WebP et HEIC
+- **Depuis Google Photos** : tu choisis des photos dans la fenêtre de Google, tu fais un premier tri sur des versions réduites, et seules celles que tu gardes sont téléchargées en pleine taille
 - **Export Google Photos** : lit les archives Google Takeout sans les décompresser et range les photos par album ; repère aussi les captures d'écran et les copies de moins bonne qualité
 - **Amélioration IA** en pleine taille : « ✨ Améliorer les meilleures » repère celles qui ont du grain ou un léger flou (anciens téléphones) et propose une version corrigée ; tu compares avant/après (touche **I**) et tu gardes ou refuses. L'original n'est jamais modifié
 - **Fonds d'écran** téléphone et PC : meilleures photos rognées à la taille de l'écran, grain et léger flou corrigés par une IA locale (Real-ESRGAN)
@@ -42,6 +43,15 @@ Relancer la même ligne répare ou réinstalle l'appli.
 - **Réglages** : sévérité du tri, variété de la sélection, retouche, formats. Pour avoir les mêmes réglages sur deux PC, choisis un dossier Google Drive partagé comme « dossier de partage des réglages ».
 
 Les mises à jour s'installent toutes seules au lancement quand il y a internet.
+
+## Trier un album directement depuis Google Photos
+
+Accueil, **Depuis Google Photos…** : la page explique l'accès Google à créer (une seule fois), puis les étapes.
+
+- L'accès est en lecture, limité aux photos que tu choisis. Le fichier d'accès et la connexion restent dans `%LOCALAPPDATA%\TriPhotos`.
+- Google retire la **position GPS** des fichiers téléchargés ainsi. Pour garder le lieu, ou pour toute la bibliothèque, passe par Takeout. Ne remplace pas tes originaux en ligne par ces fichiers.
+- Si Google donne un JPEG à la place d'un RAW, ou une photo plus petite qu'annoncé, l'appli le signale.
+- Les suppressions en ligne se font à la main, avec une recherche par nom de fichier.
 
 ## Trier Google Photos et faire des fonds d'écran
 
