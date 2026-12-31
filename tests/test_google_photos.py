@@ -194,5 +194,41 @@ class Fonds(unittest.TestCase):
             amelioration.obtenir = ia
 
 
+class PleineTaille(unittest.TestCase):
+    def test_proposer_garder_exporter(self):
+        import serveur
+        d = Path(TMP.name) / "vieilles"
+        d.mkdir()
+        bruit = np.random.default_rng(0).normal(0, 12, (1200, 1600, 3))
+        lisse = cv2.GaussianBlur(paysage(20), (0, 0), 0.6)
+        (d / "grain.jpg").write_bytes(jpeg(np.clip(lisse * 0.8 + 20 + bruit, 0, 255).astype(np.uint8), q=97))
+        (d / "propre.jpg").write_bytes(jpeg(paysage(21), date="2026:07:14 12:00:00"))
+        avant = {f.name: f.read_bytes() for f in d.iterdir()}
+        analyse.lancer(d, d / "_TRI", 2, utiliser_ia=False, progres=lambda *a: None)
+        s = serveur.Session(d)
+        for i in s.decisions:
+            s.decisions[i] = "meilleure"
+        x4, ob = amelioration._x4, amelioration.obtenir
+        amelioration.obtenir = lambda: (None, "cpu")
+        amelioration._x4 = lambda im: cv2.resize(cv2.medianBlur(im, 5), None, fx=4, fy=4)
+        try:
+            bilan, erreurs = s.ameliorer(["grain", "propre"], False, lambda *a: None)
+            self.assertEqual((bilan, erreurs), ({"proposee": 1, "inutile": 1}, []))
+        finally:
+            amelioration._x4, amelioration.obtenir = x4, ob
+        with Image.open(s.fichier_ameliore("grain")) as im:
+            self.assertEqual(im.size, (1600, 1200))
+        self.assertEqual(avant, {f.name: f.read_bytes() for f in d.iterdir() if f.is_file()})
+        export = d / "_TRI" / "export"
+        s._exporter()
+        self.assertFalse((export / "meilleures" / "grain_IA.jpg").exists())  # pas encore validée
+        s.choisir_ia("grain", True)
+        s._exporter()
+        self.assertTrue((export / "meilleures" / "grain_IA.jpg").exists())
+        self.assertTrue((export / "a_envoyer_google_photos" / "grain.jpg").exists())
+        s.pivoter("grain", 90)
+        self.assertFalse(s.fichier_ameliore("grain").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

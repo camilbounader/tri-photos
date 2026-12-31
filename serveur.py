@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from PIL import Image
 
+import amelioration
 import analyse
 import config_tri
 import developpement
@@ -207,6 +208,8 @@ class Session:
         self.envoi = {"etat": "repos", "fait": 0, "total": 0, "message": ""}
         self.fichier_recup = self.sortie / "recuperation.json"
         self.recup = {k: v for k, v in lire_json(self.fichier_recup, {}).items() if k in self.photos}
+        self.fichier_ia = self.sortie / "ameliorations.json"
+        self.ia = {k: v for k, v in lire_json(self.fichier_ia, {}).items() if k in self.photos}
         self.lin_cache = OrderedDict()  # images RAW développées en mémoire pour l'outil « Retoucher »
         self.copies = {}  # copies JPEG retouchées : pid -> état
         self.actif = True
@@ -231,6 +234,58 @@ class Session:
                 f.unlink(missing_ok=True)
         self.lin_cache.pop(pid, None)
 
+    # --- Amélioration IA en pleine taille ----------------------------------------------
+    # Pour chaque photo : « proposee » (à valider), « gardee » (jointe à l'export), « refusee »
+    # ou « inutile » (déjà nette et propre). L'original n'est jamais modifié.
+    def fichier_ameliore(self, pid):
+        return self.sortie / "ameliorees" / f"{pid}_IA.jpg"
+
+    def fichier_avant(self, pid):
+        return self.sortie / "cache" / "avant" / f"{pid}.jpg"
+
+    def ameliorer(self, ids, demande, progres):
+        """Crée les versions améliorées. Sans demande précise, seulement celles qui en ont besoin."""
+        cfg, _ = config_tri.charger()
+        force = cfg["force_ia_fonds"] or 0.7
+        bilan, erreurs = {"proposee": 0, "inutile": 0}, []
+        for k, pid in enumerate(ids, 1):
+            progres("Amélioration IA", k, len(ids), pid)
+            try:
+                p = self.photo(pid)
+                lin, est_raw = developpement.charger_lineaire(p)
+                img = developpement.developper_photo(p, lin, est_raw)
+                del lin
+                h, w = img.shape[:2]
+                rendu, raisons, par_ia = amelioration.ameliorer(img, w, h, force, demande)
+                etat = "proposee" if par_ia else "inutile"
+                if par_ia:
+                    exif = developpement.exif_pour_export(p)
+                    for f, image in ((self.fichier_avant(pid), img), (self.fichier_ameliore(pid), rendu)):
+                        f.parent.mkdir(parents=True, exist_ok=True)
+                        developpement.sauver_jpeg(image, str(f), exif)
+                self.ia[pid] = {"etat": etat, "raisons": raisons, "v": int(time.time())}
+                self.sauver_ia()
+                bilan[etat] += 1
+            except Exception as exc:
+                noter_erreur(f"Amélioration IA de {pid}\n{traceback.format_exc()}")
+                erreurs.append(f"{pid} : {exc}")
+        return bilan, erreurs
+
+    def sauver_ia(self):
+        with self.verrou:
+            ecrire_json(self.fichier_ia, self.ia)
+
+    def choisir_ia(self, pid, garder):
+        self.ia[pid]["etat"] = "gardee" if garder else "refusee"
+        self.sauver_ia()
+
+    def oublier_ia(self, pid):
+        """La photo a changé (rotation, retouche) : sa version améliorée n'est plus à jour."""
+        if self.ia.pop(pid, None):
+            self.fichier_ameliore(pid).unlink(missing_ok=True)
+            self.fichier_avant(pid).unlink(missing_ok=True)
+            self.sauver_ia()
+
     # --- Rotation ------------------------------------------------------------------
     def pivoter(self, pid, sens):
         sens = 90 if sens >= 0 else 270
@@ -244,6 +299,7 @@ class Session:
         if "redressée automatiquement" in p.get("badges", []) and p["rotation"] != p.get("rotation_auto"):
             p["badges"] = [b for b in p["badges"] if b != "redressée automatiquement"]
         self.oublier_rendus(pid)
+        self.oublier_ia(pid)
         self.sauver_analyse()
         return p["rotation"]
 
@@ -288,6 +344,7 @@ class Session:
         else:
             self.recup.pop(pid, None)
         ecrire_json(self.fichier_recup, self.recup)
+        self.oublier_ia(pid)
         for f in (self.sortie / "cache" / "retouche").glob(f"{glob.escape(pid)}_r*.jpg"):
             f.unlink(missing_ok=True)
 
@@ -468,6 +525,15 @@ class Session:
                             developpement.lier(f, str(d_env / Path(f).name))
                 ex["fait"] += 1
 
+            # Versions améliorées par l'IA que l'utilisateur a gardées, en plus des originaux
+            n_ia = 0
+            for p in a_envoyer:
+                f = self.fichier_ameliore(p["id"])
+                if self.ia.get(p["id"], {}).get("etat") == "gardee" and f.exists():
+                    n_ia += 1
+                    for d in [d_env] + ([d_meil] if self.decisions[p["id"]] == "meilleure" else []):
+                        developpement.lier(str(f), str(d / f.name))
+
             with open(racine / "a_supprimer.txt", "w", encoding="utf-8") as fh:
                 fh.write("Photos marquées « à supprimer » dans Tri Photos\n\n")
                 for p in a_suppr:
@@ -476,6 +542,8 @@ class Session:
             taille = sum(f.stat().st_size for f in d_env.iterdir()) / 1e9
             msg = (f"{len(meilleures)} meilleures (RAW + JPEG retouché), {len(a_envoyer)} photos prêtes "
                    f"pour Google Photos ({taille:.1f} Go), {len(a_suppr)} à supprimer.")
+            if n_ia:
+                msg += f" Versions améliorées par l'IA jointes : {n_ia}."
             if erreurs:
                 msg += f" {len(erreurs)} erreur(s) : " + " ; ".join(erreurs[:3])
             ex.update(etat="termine", message=msg, dossier=str(racine))
@@ -838,6 +906,36 @@ class Appli:
             noter_erreur("Export Google\n" + traceback.format_exc())
             self.tache.update(etat="erreur", message=str(exc))
 
+    # --- Amélioration IA des photos d'une sortie ----------------------------------------
+    def lancer_ameliorations(self, s: Session, ids=None):
+        """ids : photos demandées par l'utilisateur ; sinon les meilleures pas encore examinées."""
+        if self.occupe():
+            raise RuntimeError("Une autre tâche est en cours, attends qu'elle se termine.")
+        demande = bool(ids)
+        ids = [i for i in ids if i in s.photos] if demande else \
+            [i for i, d in s.decisions.items() if d == "meilleure" and i not in s.ia]
+        ids = [i for i in ids if any(f and os.path.exists(f) for f in (s.photos[i].get("raw"), s.photos[i].get("jpg")))]
+        if not ids:
+            raise ValueError("Toutes les meilleures photos ont déjà été examinées par l'IA.")
+        self.tache = {"etat": "en cours", "type": "ia", "sid": sid_de(s.dossier), "nom": s.dossier.name,
+                      "etape": "Chargement de l'IA", "fait": 0, "total": 0, "message": "", "debut": time.time()}
+
+        def travail():
+            try:
+                if amelioration.obtenir() is None:
+                    raise RuntimeError("L'IA n'est pas prête sur ce PC : installe-la depuis l'accueil, avec internet.")
+                b, erreurs = s.ameliorer(ids, demande, self._progres)
+                msg = f"Versions améliorées à comparer : {b['proposee']}."
+                if b["inutile"]:
+                    msg += f" Déjà nettes et propres, laissées telles quelles : {b['inutile']}."
+                if erreurs:
+                    msg += f" {len(erreurs)} erreur(s) : " + " ; ".join(erreurs[:3])
+                self.tache.update(etat="termine", etape="Terminé", message=msg)
+            except Exception as exc:
+                noter_erreur("Amélioration IA\n" + traceback.format_exc())
+                self.tache.update(etat="erreur", message=str(exc))
+        threading.Thread(target=travail, daemon=True).start()
+
     # --- Suppressions à faire en ligne ---------------------------------------------------
     def suppressions(self):
         """Photos marquées « à supprimer », avec leur lien direct vers Google Photos quand il est connu."""
@@ -1109,7 +1207,7 @@ def creer_gestionnaire(appli: Appli):
             if reste == "donnees":
                 cfg, infos = config_tri.charger()
                 return self._json({"analyse": s.analyse, "decisions": s.decisions, "export": s.export,
-                                   "recup": s.recup,
+                                   "recup": s.recup, "ia": s.ia, "tache": appli.tache,
                                    "reglages_infos": infos, "envoi": cfg["envoi_google_photos"],
                                    "deplacees": len(s.deplacees())})
             if reste == "export":
@@ -1145,6 +1243,9 @@ def creer_gestionnaire(appli: Appli):
                 return self._envoyer(200, data, "image/jpeg", entetes=entetes)
             type_, _, nom = reste.partition("/")
             pid = nom.rsplit(".", 1)[0]
+            if type_ in ("amelioree", "avant") and pid in s.photos:
+                f = s.fichier_ameliore(pid) if type_ == "amelioree" else s.fichier_avant(pid)
+                return self._image(f if f.exists() else s.rendu(pid, "original"))
             if type_ in ("mini", "original", "retouche") and pid in s.photos:
                 if type_ == "mini":
                     return self._image(s.sortie / "miniatures" / s.photos[pid]["miniature"])
@@ -1273,6 +1374,14 @@ def creer_gestionnaire(appli: Appli):
                     s.decisions[i] = statut
                 s.sauver_decisions()
                 return self._json({"ok": True})
+            if action == "ameliorer":
+                appli.lancer_ameliorations(s, corps.get("ids"))
+                return self._json({"ok": True})
+            if action == "choisir_ia":
+                if corps.get("id") not in s.ia:
+                    return self._json({"erreur": "pas de version améliorée"}, 400)
+                s.choisir_ia(corps["id"], bool(corps.get("garder")))
+                return self._json({"ia": s.ia[corps["id"]]})
             if action == "exporter":
                 return self._json({"ok": s.lancer_export()})
             if action == "pivoter":

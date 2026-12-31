@@ -13,6 +13,7 @@ aucune photo n'est envoyée sur internet, et ça marche hors connexion une fois 
 - Export : meilleures en **RAW original + JPEG retouché**, fonds d'écran PC et téléphone, Instagram, et un dossier prêt pour **Google Photos** avec seulement les photos gardées
 - Lit les RAW Nikon (NEF), Canon, Sony, Fuji, Olympus, Panasonic, DNG, et les JPEG, PNG, WebP et HEIC
 - **Export Google Photos** : lit les archives Google Takeout sans les décompresser et range les photos par album ; repère aussi les captures d'écran et les copies de moins bonne qualité
+- **Amélioration IA** en pleine taille : « ✨ Améliorer les meilleures » repère celles qui ont du grain ou un léger flou (anciens téléphones) et propose une version corrigée ; tu compares avant/après (touche **I**) et tu gardes ou refuses. L'original n'est jamais modifié
 - **Fonds d'écran** téléphone et PC : meilleures photos rognées à la taille de l'écran, grain et léger flou corrigés par une IA locale (Real-ESRGAN)
 
 ## Installer (Windows, sans droits administrateur)
