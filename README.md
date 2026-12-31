@@ -78,7 +78,8 @@ Le fond de carte a besoin d'internet : le serveur de cartes (OpenStreetMap ou IG
 Dossier `telephone/` : une appli web installable, indépendante de l'appli PC. Tout le calcul se fait sur le téléphone, hors connexion après la première ouverture.
 
 - Ouvre une **carte SD** (adaptateur USB) ou un **album du téléphone**, RAW Nikon compris (elle utilise la grande image JPEG rangée dans le RAW, pas les données du capteur)
-- Ouvre un **album Google Photos entier** : dans Chrome, photos.google.com, l'album, ⋮, « Tout télécharger », puis choisis le fichier `.zip` dans l'appli (lu sans être décompressé)
+- **Trie un album Google Photos avant de le télécharger** : photos cochées dans la fenêtre de Google, tri sur versions réduites, seules les photos gardées sont téléchargées. Demande internet et un client Google « Application Web » (`CLIENT` dans `telephone/google.js`, adresse de retour `https://camilbounader.github.io/tri-photos/telephone/`). Si Google refuse la lecture directe, les images passent par `/api/photos-google` du dépôt nebuleuse, qui ne garde rien
+- Ouvre un **album Google Photos déjà téléchargé** : dans Chrome, photos.google.com, l'album, ⋮, « Tout télécharger », puis choisis le fichier `.zip` dans l'appli (lu sans être décompressé)
 - Ou des photos choisies une par une, par paquets de 100 (limite d'Android) qui s'ajoutent au même tri
 - Propose les ratées, les semblables et les meilleures avec les règles de l'appli PC, sans CLIP ni note esthétique
 - Copie les photos gardées, corrige la date des copies si l'appareil est revenu à l'an 2000, supprime **seulement** les photos validées (définitif, sans corbeille)

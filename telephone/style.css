@@ -5,6 +5,7 @@ html,body{margin:0;min-height:100%;background:var(--nuit);color:var(--txt);font:
 h1{font-size:28px;line-height:1.1;margin:0}h2{font-size:19px;margin:28px 0 10px}h3{font-size:17px;margin:0 0 4px}p{margin:0 0 12px}
 button,input,select{font:inherit;color:inherit}
 button,.btn{min-height:48px;padding:0 18px;border:1px solid var(--ligne);border-radius:12px;background:var(--carte2);font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;text-align:center;line-height:1.2}
+a.btn{text-decoration:none}
 button:disabled{opacity:.45}
 .fort{background:var(--sapin);border-color:var(--sapin);color:#fff}.danger{background:var(--rouge);border-color:var(--rouge);color:#fff}.nu{background:none;border-color:transparent}
 .large{width:100%}

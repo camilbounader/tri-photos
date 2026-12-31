@@ -4,6 +4,7 @@ import { EXT_RAW, EXT_IMG, extension, racine, lireInfos, dessiner, ajouterExif, 
 import { choisirImage } from "./analyse.js";
 import { trier } from "./tri.js";
 import { ouvrirZips } from "./zip.js";
+import * as google from "./google.js";
 import { Atelier, NEUTRE, reglagesAuto, estNeutre } from "./retouche.js";
 
 const vue = document.getElementById("vue"), dlg = document.getElementById("dlg"), question = document.getElementById("question"), SAF = "showDirectoryPicker" in window;
@@ -33,7 +34,7 @@ function demander(titre, corps, oui, cl = ".fort") {
     question.onclose = () => ok(r); question.showModal();
   });
 }
-const erreur = e => { if (e?.name !== "AbortError") { console.error(e); dire(e?.message || String(e), 6000) } };
+const erreur = e => { if (e?.reconnexion) return reconnecter(); if (e?.name !== "AbortError") { console.error(e); dire(e?.message || String(e), 6000) } };
 const essayer = f => async (...a) => { try { return await f(...a) } catch (e) { erreur(e) } };
 let veille;
 const reveil = async oui => { try { if (oui) veille ||= await navigator.wakeLock?.request("screen"); else { await veille?.release(); veille = null } } catch { veille = null } };
@@ -69,8 +70,9 @@ async function permis(h, mode = "readwrite") {
   if (!h?.queryPermission) return true;
   return await h.queryPermission({ mode }) === "granted" || await h.requestPermission({ mode }) === "granted";
 }
-async function fichier(p, quoi) {
+async function fichier(p, quoi, cote) {
   const s = p[quoi]; if (!s) return null;
+  if (p.google) return google.photo(p, cote);
   if (!s.h) {
     if (!fichiers.has(p.id) && album.zips?.length) await rouvrirZips();
     const f = fichiers.get(p.id)?.[quoi];
@@ -81,7 +83,7 @@ async function fichier(p, quoi) {
   catch { throw new Error(`${s.nom} est introuvable. La carte SD est-elle bien branchée ?`) }
 }
 async function image(p, cote) {
-  const raw = await fichier(p, "raw"), jpg = await fichier(p, "jpg"), s = await choisirImage(raw, jpg, cote);
+  const raw = await fichier(p, "raw", cote), jpg = await fichier(p, "jpg", cote), s = await choisirImage(raw, jpg, cote);
   return dessiner(s.blob, s.orientation, p.quarts || 0, cote, s.w, s.h);
 }
 function mini(p) {
@@ -104,7 +106,7 @@ vues.accueil = async () => {
     !SAF && el(".carte.alerte", el("h3", iphone ? "Sur iPhone, le tri est limité" : "Ouvre cette page dans Chrome"), el("p.petit", { style: "margin:0" }, iphone
       ? "Tu peux trier, retoucher et partager des photos choisies une par une. Apple ne laisse pas une page web supprimer les originaux : l'appli te donnera la liste."
       : (samsung ? "Tu es dans le navigateur de Samsung. " : "") + "Seul Chrome peut lire un dossier ou une carte SD, et supprimer les photos que tu valides.")),
-    el(".pile", SAF && btn("Ouvrir une carte SD ou un album", essayer(ouvrirDossier), ".fort.large", { style: "min-height:60px;font-size:18px" }), btn("Ouvrir un album Google Photos entier", () => aideGoogle(), ".large"), btn("Choisir des photos, 100 à la fois", () => choisirFichiers(), SAF ? ".large" : ".fort.large")),
+    el(".pile", SAF && btn("Ouvrir une carte SD ou un album", essayer(ouvrirDossier), ".fort.large", { style: "min-height:60px;font-size:18px" }), google.CLIENT && btn("Trier un album Google Photos", () => aller("google"), ".large"), btn(google.CLIENT ? "Ouvrir un album Google déjà téléchargé" : "Ouvrir un album Google Photos entier", () => aideGoogle(), ".large"), btn("Choisir des photos, 100 à la fois", () => choisirFichiers(), SAF ? ".large" : ".fort.large")),
     liste.length ? el("h2", "Mes albums") : null,
     liste.map(a => el(".carte.album", btn([el("b", a.nom), el("span.doux.petit", `${mot(a.nb, "photo")}, ${mot(a.decidees || 0, "décidée")}, ouvert le ${jour(a.vu)}`)], () => aller("album", { a: a.id })),
       btn("✕", essayer(async () => { if (await demander(`Retirer « ${a.nom} » de la liste ?`, "Tes photos restent où elles sont. Seuls le tri et les réglages de cet album sont oubliés.", "Retirer")) { await base.oublierAlbum(a.id); montrer() } }), ".rond.nu", { "aria-label": `Retirer ${a.nom} de la liste` }))),
@@ -201,6 +203,43 @@ function rouvrirZips() { // l'appli a été fermée depuis : on relit l'archive 
   })();
 }
 
+// ---- Album Google Photos trié avant d'être téléchargé ----
+async function reconnecter() {
+  if (await demander("Se reconnecter à Google ?", "Google ne donne l'accès que pour une heure. Ton tri est conservé.", "Se reconnecter")) await google.connecter(history.state);
+}
+vues.google = async s => {
+  const haut = entete("Google Photos");
+  if (!await google.connecte()) return vue.replaceChildren(el(".page", haut, el("p.doux", "L'appli regarde de petites copies de tes photos, te propose les meilleures, puis ne télécharge en grand que celles que tu gardes."),
+    el("p.doux", "Elle ne voit que les photos que tu coches, et ne peut rien modifier ni supprimer dans Google Photos. Si Google l'exige, les images passent par ta nébuleuse, qui n'en garde aucune."),
+    btn("Se connecter à Google", essayer(() => google.connecter(history.state)), ".fort.large")));
+  let fini = false; nettoyage.push(() => fini = true);
+  let sel = await base.lire("divers", "google_selection");
+  if (!sel || sel.fin < Date.now() + 6e5 || sel.album !== (s.a || null)) { sel = { ...await google.ouvrirSelection(), album: s.a || null, nom: s.a ? album.nom : "" }; await base.ecrire("divers", [["google_selection", sel]]) }
+  if (fini) return;
+  const nom = el("input.champ", { value: sel.nom, placeholder: "Par exemple : Vacances en Corse", "aria-label": "Nom de l'album" }), txt = el("p.doux", { style: "margin-top:16px" }, "En attente de ton choix. Garde cette page ouverte, le tri partira tout seul.");
+  nom.oninput = () => { sel.nom = nom.value.trim(); base.ecrire("divers", [["google_selection", sel]]) };
+  vue.replaceChildren(el(".page", haut, s.a ? null : [el("h3", "Nom de l'album"), nom], el("ol.doux",
+    el("li", "Ouvre Google Photos avec le bouton ci-dessous."), el("li", "Écris le nom de ton album dans la recherche, puis coche ses photos. Google accepte jusqu'à 2000 photos."), el("li", "Touche « Terminé », puis reviens ici.")),
+    el("a.btn.fort.large", { href: sel.url, target: "_blank", rel: "noopener" }, "Ouvrir Google Photos"), txt));
+  const regarder = async () => {
+    if (fini || document.hidden || regarder.occupe) return; regarder.occupe = true;
+    try {
+      if (!await google.selectionFinie(sel.id) || fini) return;
+      fini = true; txt.textContent = "Lecture de ta sélection…";
+      await base.ecrire("divers", [["google_selection", undefined]]);
+      const liste = await google.photosChoisies(sel.id, EXT_RAW);
+      if (!liste.length) throw new Error("Aucune photo dans ta sélection.");
+      if (!s.a) { album = { id: crypto.randomUUID(), nom: sel.nom || `Google Photos du ${jour(Date.now())}`, handle: null, google: true, cree: Date.now() }; photos = []; fichiers = new Map() }
+      await analyser(null, liste);
+    } catch (e) {
+      if (e.statut === 404 || e.statut === 400) { fini = true; await base.ecrire("divers", [["google_selection", undefined]]); return montrer() } // sélection oubliée par Google : une nouvelle
+      if (fini || e.reconnexion) { fini = true; erreur(e); if (!e.reconnexion) aller("accueil", {}, true) } else txt.textContent = e.message;
+    } finally { regarder.occupe = false }
+  };
+  const m = setInterval(regarder, 4000); document.addEventListener("visibilitychange", regarder);
+  nettoyage.push(() => { clearInterval(m); document.removeEventListener("visibilitychange", regarder) }); regarder();
+};
+
 // ---- Analyse ----
 async function analyser(dossier, choix) {
   history[history.state?.lot ? "replaceState" : "pushState"]({ v: "accueil" }, ""); // si on revient pendant l'analyse, on retombe sur l'accueil
@@ -209,10 +248,10 @@ async function analyser(dossier, choix) {
   vue.replaceChildren(el(".page", el(".haut", titre), txt, el(".barre", barre), b)); b.hidden = true;
   let liste = choix;
   if (!liste) { liste = []; for await (const f of parcourir(dossier)) { liste.push(f); if (liste.length % 50 === 0) { txt.textContent = `${mot(liste.length, "photo trouvée", "photos trouvées")}…`; await new Promise(r => setTimeout(r)); if (stop) return } } }
-  let groupes = grouper(liste);
+  let groupes = album.google ? liste : grouper(liste);
   if (!groupes.length) { dire("Aucune photo dans ce dossier. Pour une carte SD, ouvre le dossier DCIM.", 6000); return aller("accueil", {}, true) }
   const lim = album.limite;
-  if (lim === undefined && !photos.length && groupes.length > 600) album.limite = await new Promise(ok => {
+  if (!album.google && lim === undefined && !photos.length && groupes.length > 600) album.limite = await new Promise(ok => {
     let r = 300;
     dlg.replaceChildren(el("h3", `${mot(groupes.length, "photo")} dans ce dossier`), el("p.doux", "Pour aller plus vite, commence par les dernières. Les photos sont prises dans l'ordre de leurs noms."),
       el(".pile", [300, 1000].filter(n => n < groupes.length).map(n => btn(`Les ${n} dernières`, () => { r = n; dlg.close() }, n === 300 ? ".fort" : "")), btn("Toutes", () => { r = 0; dlg.close() })));
@@ -222,6 +261,7 @@ async function analyser(dossier, choix) {
   // Ce qui est déjà analysé et n'a pas changé n'est pas refait
   const avant = new Map(photos.map(p => [p.id, p])), aFaire = [];
   for (const g of groupes) {
+    if (g.google) { const p = avant.get(g.id); p ? Object.assign(p, { google: g.google }) : aFaire.push(g); continue }
     if (choix) fichiers.set(g.id, { raw: g.fr, jpg: g.fj });
     const p = avant.get(g.id); let pareil = !!p && !!p.raw === !!g.raw && !!p.jpg === !!g.jpg;
     if (pareil) for (const [q, t, m] of [["raw", "poidsRaw", "modifRaw"], ["jpg", "poidsJpg", "modifJpg"]]) if (g[q]) { const f = g.raw && q === "raw" ? g.fr || await g.raw.h.getFile() : g.fj || await g.jpg.h.getFile(); pareil &&= f.size === p[t] && (choix || f.lastModified === p[m]) }
@@ -230,7 +270,7 @@ async function analyser(dossier, choix) {
   }
   if (!choix) { const la = new Set(groupes.map(g => g.id)), partis = photos.filter(p => !la.has(p.id)); photos = photos.filter(p => la.has(p.id)); await base.ecrire("photos", partis.map(p => [cle(p), undefined])); await base.ecrire("minis", partis.map(p => [cle(p), undefined])) }
   titre.textContent = "Analyse des photos"; b.hidden = false; reveil(true);
-  const ratees = [], debut = Date.now(); let fait = 0, suivant = 0;
+  const ratees = [], debut = Date.now(); let fait = 0, suivant = 0, interrompu = null;
   const maj = () => {
     const r = (Date.now() - debut) / Math.max(1, fait) * (aFaire.length - fait) / 1000;
     txt.textContent = `${fait} sur ${aFaire.length}` + (fait > 5 && r > 5 ? `, encore ${r > 90 ? Math.round(r / 60) + " min" : Math.round(r) + " s"}` : ""); barre.style.width = 100 * fait / Math.max(1, aFaire.length) + "%";
@@ -242,7 +282,7 @@ async function analyser(dossier, choix) {
     while (!stop && suivant < aFaire.length) {
       const g = aFaire[suivant++], { fr, fj, ...p } = g;
       let raw, jpg, rep; // une photo d'archive n'est sortie du .zip qu'à son tour
-      try { raw = g.raw && (g.raw.h || (fr.getFile ? await fr.getFile() : fr)); jpg = g.jpg && (g.jpg.h || (fj.getFile ? await fj.getFile() : fj)) } catch (e) { rep = { erreur: e.message || "lecture impossible" } }
+      try { raw = g.raw && (g.raw.h || (fr.getFile ? await fr.getFile() : fr)); jpg = g.jpg && (g.jpg.h || (fj.getFile ? await fj.getFile() : fj)) } catch (e) { if (e.arret) { if (!stop) { stop = true; interrompu = e } break } rep = { erreur: e.message || "lecture impossible" } }
       rep ||= await new Promise(ok => {
         const m = setTimeout(() => { t.terminate(); t = new Worker("./analyse.js", { type: "module" }); ok({ erreur: "trop long" }) }, 60000);
         t.onmessage = e => { clearTimeout(m); ok(e.data) }; t.onerror = e => { clearTimeout(m); ok({ erreur: e.message || "lecture impossible" }) };
@@ -251,6 +291,10 @@ async function analyser(dossier, choix) {
       fait++;
       if (rep.erreur) ratees.push(`${(g.raw || g.jpg).nom} : ${rep.erreur}`);
       else {
+        if (g.google) { // une version réduite n'a ni la date, ni l'appareil, ni la vraie taille : Google les donne à part
+          const o = g.google, i = rep.r.infos; Object.assign(i, { date: o.date, marque: i.marque || o.marque, modele: i.modele || o.modele }); delete i.sansDate;
+          if (o.w && o.h) Object.assign(rep.r, { pixels: o.w * o.h }); rep.r.poidsJpg = undefined;
+        }
         const a = avant.get(p.id), meme = a && a.infos.date === rep.r.infos.date;
         Object.assign(p, rep.r, { date: rep.r.infos.date }, meme ? { decision: a.decision, quarts: a.quarts, retouche: a.retouche } : {});
         photos = photos.filter(x => x.id !== p.id); photos.push(p); await base.ecrire("minis", [[cle(p), rep.mini]]); await garder(p);
@@ -260,12 +304,14 @@ async function analyser(dossier, choix) {
     t.terminate();
   }));
   reveil(false);
+  if (interrompu && !photos.length) { erreur(interrompu); return aller("accueil", {}, true) }
   if (!photos.length) { dire(ratees[0] ? `Ces photos n'ont pas pu être lues. ${ratees[0]}` : "Aucune photo analysée.", 7000); return aller("accueil", {}, true) }
   titre.textContent = "Choix des meilleures"; txt.textContent = "Encore un instant…"; await new Promise(r => setTimeout(r, 30));
   dater(); photos = trier(photos); album.ratees = ratees; await noterAlbum(); await base.ecrire("photos", photos.map(p => [cle(p), p]));
   if (history.state?.v !== "accueil") return; // l'utilisateur est parti ailleurs
-  filtre = photos.some(p => etat(p) === "jeter") ? "jeter" : "meilleure";
-  aller("album", { a: album.id }, true);
+  filtre = !album.google && photos.some(p => etat(p) === "jeter") ? "jeter" : "meilleure";
+  await aller("album", { a: album.id }, true);
+  if (interrompu) dire(`${mot(aFaire.length - fait, "photo n'a", "photos n'ont")} pas été analysée${aFaire.length - fait > 1 ? "s" : ""}. ${interrompu.message} Pour finir : ⋯ puis « Choisir à nouveau dans Google Photos ».`, 12000);
 }
 const noterAlbum = () => { album.nb = photos.length; album.decidees = photos.filter(p => p.decision).length; album.vu = Date.now(); return base.ecrire("albums", [[album.id, album]]) };
 
@@ -289,13 +335,13 @@ vues.album = async () => {
     l.length ? g : el("p.doux", { style: "padding:30px 0;text-align:center" }, "Aucune photo ici."),
     el(".bas.pile", aValider.length && filtre === "jeter" ? btn(`Tout valider : ${mot(aValider.length, "photo")} à jeter`, essayer(async () => { await decider(aValider, "jeter"); dire("Validé. Rien n'est encore supprimé."); montrer() })) : null,
       aValider.length && filtre === "meilleure" ? btn(`Confirmer ${aValider.length > 1 ? "ces " + aValider.length + " meilleures" : "cette meilleure"}`, essayer(async () => { await decider(aValider, "meilleure"); montrer() })) : null,
-      el(".rang", btn(`Copier (${gardees.length})`, () => aller("copier", { a: album.id })), btn(`Supprimer (${jetees.length})`, () => aller("supprimer", { a: album.id }), jetees.length ? ".danger" : "", { disabled: !jetees.length })))));
+      el(".rang", btn(`${album.google ? "Télécharger" : "Copier"} (${(album.google ? photos.filter(p => etat(p) === "meilleure") : gardees).length})`, () => aller("copier", { a: album.id })), btn(`${album.google ? "Jetées" : "Supprimer"} (${jetees.length})`, () => aller("supprimer", { a: album.id }), jetees.length && !album.google ? ".danger" : "", { disabled: !jetees.length })))));
 };
 function menuAlbum() {
   const b = (t, f) => btn(t, essayer(async () => { dlg.close(); await f() }), ".large");
   dlg.onclose = null;
   dlg.replaceChildren(el("h3", album.nom), el(".pile",
-    album.handle ? b("Relire le dossier (nouvelles photos)", async () => { if (await permis(album.handle)) { delete album.ratees; await analyser(album.handle) } }) : album.zip ? b("Choisir à nouveau le fichier", () => choisirZip(true)) : [b("Ajouter des photos", () => choisirFichiers(true)), b("Choisir à nouveau ces photos", () => choisirFichiers(true))],
+    album.handle ? b("Relire le dossier (nouvelles photos)", async () => { if (await permis(album.handle)) { delete album.ratees; await analyser(album.handle) } }) : album.google ? b("Choisir à nouveau dans Google Photos", () => aller("google", { a: album.id })) : album.zip ? b("Choisir à nouveau le fichier", () => choisirZip(true)) : [b("Ajouter des photos", () => choisirFichiers(true)), b("Choisir à nouveau ces photos", () => choisirFichiers(true))],
     b("Renommer", async () => { const c = el("input.champ", { value: album.nom, "aria-label": "Nom de l'album" }); if (await demander("Nom de l'album", el("p", c), "Enregistrer") && c.value.trim()) { album.nom = c.value.trim(); await noterAlbum(); montrer() } }),
     photos.some(suspecte) ? b("Corriger la date", corrigerDate) : null, btn("Fermer", () => dlg.close(), ".nu")));
   dlg.showModal();
@@ -396,10 +442,10 @@ const telecharger = (blob, nom) => { const a = el("a", { href: URL.createObjectU
 // ---- Copier les photos gardées ----
 vues.copier = async () => {
   const gardees = photos.filter(p => p.decision !== "jeter"), best = photos.filter(p => etat(p) === "meilleure"), raws = photos.some(p => p.raw);
-  const quoi = el("select.champ", { "aria-label": "Photos à copier" }, el("option", { value: "g" }, `Toutes sauf les jetées (${gardees.length})`), el("option", { value: "m" }, `Seulement les meilleures (${best.length})`));
+  const quoi = el("select.champ", { "aria-label": "Photos à copier" }, el("option", { value: "g" }, `Toutes sauf les jetées (${gardees.length})`), el("option", { value: "m" }, `Seulement les meilleures (${best.length})`)); if (album.google) quoi.value = "m";
   const sorte = el("select.champ", { "aria-label": "Fichiers à copier" }, el("option", { value: "tout" }, "Originaux complets (RAW et JPEG)"), el("option", { value: "jpg" }, "JPEG seulement, moins lourd")), nom = el("input.champ", { value: album.nom, "aria-label": "Nom du dossier" });
   const txt = el("p.doux"), barre = el("i"), bb = el(".barre", barre); bb.hidden = true;
-  const go = btn("Copier sur le téléphone", essayer(async () => {
+  const go = btn(album.google ? "Télécharger sur le téléphone" : "Copier sur le téléphone", essayer(async () => {
     const dest = await dossierSortie(nom.value.trim() || album.nom), l = quoi.value === "g" ? gardees : best, rates = []; let n = 0, deja = 0, stop = false;
     nettoyage.push(() => stop = true); go.disabled = true; bb.hidden = false; reveil(true);
     for (const [k, p] of l.entries()) {
@@ -407,19 +453,19 @@ vues.copier = async () => {
       txt.textContent = `Copie ${k + 1} sur ${l.length}`; barre.style.width = 100 * k / l.length + "%";
       try {
         const lots = [], raw = await fichier(p, "raw"), jpg = await fichier(p, "jpg"), corrige = async f => suspecte(p) && album.decalage ? corrigerDates(f, (await lireInfos(f)).infos.posDates, p.date) : f;
-        if (sorte.value === "tout") { if (raw) lots.push([p.raw.nom, await corrige(raw)]); if (jpg) lots.push([p.jpg.nom, await corrige(jpg)]) }
+        if (sorte.value === "tout") { if (raw) lots.push([p.raw.nom, await corrige(raw)]); if (jpg) lots.push([p.google ? jpg.name : p.jpg.nom, await corrige(jpg)]) }
         else if (jpg) lots.push([p.jpg.nom, await corrige(jpg)]);
         else { const c = await dessiner((await choisirImage(raw, null, 0)).blob, p.infos.orientation, p.quarts || 0, 0); lots.push([racine(p.raw.nom) + ".jpg", ajouterExif(await c.convertToBlob({ type: "image/jpeg", quality: .95 }), p, p.date)]) }
         for (const [f, b] of lots) { const r = await deposer(dest, f, b); r.deja ? deja++ : n++ }
         p.copie = Date.now(); await garder(p);
-      } catch (e) { rates.push(`${p.nom} : ${e.message}`); if (/plus de place/.test(e.message)) break }
+      } catch (e) { rates.push(`${p.nom} : ${e.message}`); if (e.reconnexion) erreur(e); if (e.arret || /plus de place/.test(e.message)) break }
     }
     reveil(false); go.disabled = false; barre.style.width = "100%";
     txt.textContent = `${mot(n, "fichier copié", "fichiers copiés")}${deja ? `, ${deja} déjà là` : ""}${rates.length ? `. ${mot(rates.length, "échec")} : ${rates.slice(0, 3).join(", ")}` : ", taille vérifiée"}. Dossier : Tri Photos / ${dest.name}.`;
   }), ".fort.large");
-  vue.replaceChildren(el(".page", entete("Copier sur le téléphone"), el("p.doux", "Les originaux restent en place. Chaque dossier apparaît comme un album dans la Galerie."),
+  vue.replaceChildren(el(".page", entete(album.google ? "Télécharger" : "Copier sur le téléphone"), el("p.doux", album.google ? "Seules ces photos sont téléchargées, en pleine taille. Google retire le lieu de la prise de vue. L'album apparaîtra dans la Galerie." : "Les originaux restent en place. Chaque dossier apparaît comme un album dans la Galerie."),
     el(".pile", quoi, raws ? sorte : null, nom, go), el("br"), bb, txt,
-    el(".carte", el("h3", "Envoyer sur Google Photos"), el("p.petit.doux", { style: "margin:0" }, "Dans Google Photos : ton profil, Paramètres de Google Photos, Sauvegarde, Sauvegarder les dossiers de l'appareil, puis active ce dossier. L'envoi se fera dès que tu auras du réseau."))));
+    album.google ? null : el(".carte", el("h3", "Envoyer sur Google Photos"), el("p.petit.doux", { style: "margin:0" }, "Dans Google Photos : ton profil, Paramètres de Google Photos, Sauvegarde, Sauvegarder les dossiers de l'appareil, puis active ce dossier. L'envoi se fera dès que tu auras du réseau."))));
   if (!SAF) { go.disabled = true; txt.textContent = "Ce navigateur ne peut pas écrire dans un dossier. Ouvre une photo, puis Retoucher, pour la partager." }
 };
 
@@ -427,7 +473,7 @@ vues.copier = async () => {
 vues.supprimer = async () => {
   const l = photos.filter(p => p.decision === "jeter"), sauves = new Set(), total = () => l.filter(p => !sauves.has(p)), poids = q => q.reduce((s, p) => s + (p.poidsRaw || 0) + (p.poidsJpg || 0), 0);
   const nonCopiees = photos.filter(p => p.decision !== "jeter" && !p.copie).length, g = el(".grille"), txt = el("p.doux"), b = btn("", essayer(supprimer), ".danger.large");
-  const maj = () => { const t = total(); b.textContent = t.length ? `Supprimer définitivement ${mot(t.length, "photo")}` : "Rien à supprimer"; b.disabled = !t.length; txt.textContent = `${mot(t.length, "photo")}, ${taille(poids(t))}. Touche une photo pour la sauver.` };
+  const maj = () => { const t = total(); b.textContent = t.length ? `Supprimer définitivement ${mot(t.length, "photo")}` : "Rien à supprimer"; b.disabled = !t.length; txt.textContent = `${mot(t.length, "photo")}${album.google ? "" : ", " + taille(poids(t))}. Touche une photo pour la sauver.` };
   for (const p of l) { const v = vignette(p, () => { sauves.has(p) ? sauves.delete(p) : sauves.add(p); const s = sauves.has(p); v.dataset.e = s ? "garder" : "jeter"; v.querySelector("b").textContent = s ? "Sauvée" : "À jeter"; maj() }); g.append(v) }
   async function supprimer() {
     const t = total(); await decider([...sauves], "garder");
@@ -454,7 +500,7 @@ vues.supprimer = async () => {
   maj();
   vue.replaceChildren(el(".page", entete("Supprimer"), txt,
     nonCopiees && album.handle ? el(".carte.alerte.petit", `${mot(nonCopiees, "photo gardée n'est", "photos gardées ne sont")} pas encore copiée${nonCopiees > 1 ? "s" : ""} depuis cet album. Elles ne seront pas supprimées, seules celles ci-dessous le sont.`) : null,
-    album.handle ? null : el(".carte.alerte", el("h3", "À supprimer à la main"), el("p.petit", { style: "margin:0" }, `${album.zip ? "Cet album est une copie : l'appli ne peut rien effacer dans Google Photos. Supprime là-bas" : "Ces photos ont été choisies une par une : l'appli ne peut pas les effacer. Supprime dans ta galerie"} : ${l.map(p => (p.raw || p.jpg).nom).join(", ")}`)),
+    album.handle ? null : el(".carte.alerte", el("h3", "À supprimer à la main"), el("p.petit", { style: "margin:0" }, `${album.zip || album.google ? "L'appli ne peut rien effacer dans Google Photos. Supprime là-bas" : "Ces photos ont été choisies une par une : l'appli ne peut pas les effacer. Supprime dans ta galerie"} : ${l.map(p => (p.raw || p.jpg).nom).join(", ")}`)),
     g, album.handle ? el(".bas", b) : null));
 };
 
@@ -580,4 +626,8 @@ async function demarrer() {
   } catch (e) { horsLigne("Le mode sans internet n'a pas pu s'installer : rouvre l'appli avec du réseau."); console.error(e) }
 }
 if (!history.state) history.replaceState({ v: "accueil" }, "");
-montrer(); demarrer();
+(async () => {
+  const g = await google.retourConnexion().catch(e => ({ retour: { v: "accueil" }, erreur: e.message }));
+  if (g) history.replaceState(g.retour || { v: "accueil" }, "", location.pathname); // retire l'accès de l'adresse
+  await montrer(); if (g?.erreur) dire(g.erreur, 6000);
+})(); demarrer();

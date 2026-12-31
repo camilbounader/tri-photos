@@ -1,8 +1,9 @@
 // Garde toute l'appli sur le téléphone. Liste écrite par « python3 outils/version_telephone.py » : à relancer après chaque changement.
 const FICHIERS = {
  "analyse.js": "e688b1702cb9b8c7",
- "app.js": "510eab0ae0df21d3",
+ "app.js": "fb52542b1be2f5fe",
  "base.js": "b6e5fe407593bffe",
+ "google.js": "31a5ef1b58ff1715",
  "ia.js": "6c2165c0c843449b",
  "icone-192.png": "0078a1523926f7bf",
  "icone-512.png": "4d8e3b6f9bdc4b9c",
@@ -15,7 +16,7 @@ const FICHIERS = {
  "ort/ort-wasm-simd-threaded.asyncify.wasm": "ca319e9539cd0f1e",
  "ort/ort.webgpu.min.mjs": "329cd956772397a1",
  "retouche.js": "a85af6dc86aadae6",
- "style.css": "405f0e30c9ea903b",
+ "style.css": "fb354f11aa96a411",
  "tri.js": "98baabf389f79c56",
  "zip.js": "710ff9d9d557f460"
 };
