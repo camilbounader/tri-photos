@@ -34,6 +34,7 @@ from PIL import Image
 import amelioration
 import analyse
 import config_tri
+import dates_lieux
 import developpement
 import fonds_ecran
 import google_photos
@@ -43,6 +44,8 @@ DOSSIER_OUTIL = Path(__file__).resolve().parent
 STATUTS = ("meilleure", "garder", "supprimer")
 EXT_PHOTOS = analyse.EXT_RAW | analyse.EXT_IMG
 PORT_TELEPHONE = 8766
+STATIQUES = {"/static/leaflet.js": "text/javascript", "/static/leaflet.css": "text/css",
+             "/static/layers.png": "image/png", "/static/layers-2x.png": "image/png"}
 
 
 def version():
@@ -213,6 +216,7 @@ class Session:
         self.fichier_ia = self.sortie / "ameliorations.json"
         self.ia = {k: v for k, v in lire_json(self.fichier_ia, {}).items() if k in self.photos}
         self.lin_cache = OrderedDict()  # images RAW développées en mémoire pour l'outil « Retoucher »
+        self.rapprochements = {}  # recalages proposés d'après un autre appareil : 1re photo de la série -> résultat
         self.copies = {}  # copies JPEG retouchées : pid -> état
         self.actif = True
         self.prechauffee = False
@@ -266,7 +270,7 @@ class Session:
                 rendu, raisons, par_ia = amelioration.ameliorer(img, w, h, force, demande)
                 etat = "proposee" if par_ia else "inutile"
                 if par_ia:
-                    exif = developpement.exif_pour_export(p)
+                    exif = developpement.exif_pour_export(p, avec_lieu=True)
                     for f, image in ((self.fichier_avant(pid), img), (self.fichier_ameliore(pid), rendu)):
                         f.parent.mkdir(parents=True, exist_ok=True)
                         developpement.sauver_jpeg(image, str(f), exif)
@@ -309,6 +313,57 @@ class Session:
         self.oublier_ia(pid)
         self.sauver_analyse()
         return p["rotation"]
+
+    # --- Dates et lieux -------------------------------------------------------------
+    def infos_lieux(self):
+        return dates_lieux.infos_lues(self.sortie, self.analyse["photos"])
+
+    def examiner_dates(self):
+        infos = self.infos_lieux()
+        if infos is None:
+            return None
+        return dates_lieux.examiner(self.dossier.name, self.analyse["photos"], infos,
+                                    dates_lieux.lire_corrections(self.sortie), time.time())
+
+    def latitude(self):
+        lat = [i["gps"][0] for i in (self.infos_lieux() or {}).values() if i.get("gps")]
+        return sorted(lat)[len(lat) // 2] if lat else 45.5
+
+    def corriger(self, ids=(), decalage=None, lieux=None, ignorer=None, couper=None):
+        """Enregistre une correction validée. decalage en secondes (0 = revenir à la date de l'appareil) ;
+        lieux : {id: [lat, lon] ou None}."""
+        with self.verrou:
+            c = dates_lieux.lire_corrections(self.sortie)
+            for i in ids:
+                if decalage is not None:
+                    c["decalages"].pop(i, None)
+                    if decalage:
+                        c["decalages"][i] = int(decalage)
+            for i, lieu in (lieux or {}).items():
+                c["lieux"].pop(i, None)
+                if lieu:
+                    c["lieux"][i] = lieu
+            if ignorer is not None:
+                c["ignorees"] = [i for i in c["ignorees"] if i not in ids] + (list(ids) if ignorer else [])
+            if couper:
+                c["coupes"] = [i for i in c["coupes"] if i != couper] if couper in c["coupes"] else c["coupes"] + [couper]
+            dates_lieux.sauver_corrections(self.sortie, c)
+            dates_lieux.appliquer(self.analyse["photos"], c)
+            if decalage is not None:
+                dates_lieux.reclasser(self.analyse, config_tri.charger()[0]["ecart_moment_min"] * 60)
+        if decalage is not None or lieux:
+            self.sauver_analyse()
+            for i in list(ids) + list(lieux or {}):
+                self.oublier_exif(i)
+
+    def oublier_exif(self, pid):
+        """La version améliorée par l'IA porte la date dans son en-tête : on la met à jour sans la recalculer."""
+        f = self.fichier_ameliore(pid)
+        if f.exists():
+            tmp = f.with_suffix(".tmp")
+            tmp.write_bytes(developpement.changer_exif(f.read_bytes(),
+                                                       developpement.exif_pour_export(self.photos[pid], avec_lieu=True)))
+            os.replace(tmp, f)
 
     # --- Outil « Récupérer » ---------------------------------------------------------
     def base_recup(self, pid):
@@ -411,7 +466,7 @@ class Session:
                         fichiers = [p["jpg"]] if p.get("jpg") else [p.get("raw")]
                     for f in fichiers:
                         if f and os.path.exists(f):
-                            developpement.lier(f, str(dest / Path(f).name))
+                            developpement.deposer(p, f, str(dest / Path(f).name))
                     en["fait"] += 1
             en.update(etat="termine", message=f"{len(ids)} photos prêtes ({taille_lisible(dest)}).")
             if ouvrir:
@@ -533,7 +588,7 @@ class Session:
                         fichiers = [p["jpg"]]
                     for f in fichiers:
                         if f and os.path.exists(f):
-                            developpement.lier(f, str(d_env / Path(f).name))
+                            developpement.deposer(p, f, str(d_env / Path(f).name))
                 ex["fait"] += 1
 
             # Versions améliorées par l'IA que l'utilisateur a gardées, en plus des originaux
@@ -638,7 +693,9 @@ def cartes_sd(deja_importes: set):
         cartes.append({
             "racine": racine, "nom": nom, "n_photos": len(fichiers), "n_nouvelles": len(nouveaux),
             "taille_go": round(sum(f.stat().st_size for f in nouveaux) / 1e9, 1),
-            "nom_propose": datetime.fromtimestamp(min(dates)).strftime("%Y-%m-%d") + " Sortie",
+            # horloge de l'appareil repartie à zéro (an 2000) : la date du jour est plus juste
+            "nom_propose": datetime.fromtimestamp(min((d for d in dates if d > 1104534000), default=time.time()))
+            .strftime("%Y-%m-%d") + " Sortie",
         })
     return cartes
 
@@ -1029,6 +1086,7 @@ class Appli:
                 self.google, s.dossier, {p["miniature"]: s.decisions[i] for i, p in s.photos.items()}, self._progres)
             f = r["dossier"] / "_TRI" / "decisions.json"
             ecrire_json(f, {**r["decisions"], **lire_json(f, {})})  # les choix du deuxième tri priment
+            dates_lieux.reprendre_corrections(s.sortie, r["dossier"] / "_TRI", r["decisions"])
             self._analyser_dossier(r["dossier"])
             msg = f"{r['photos']} photos en pleine taille, prêtes pour le deuxième tri."
             if r["raw_convertis"]:
@@ -1074,6 +1132,110 @@ class Appli:
                 noter_erreur("Amélioration IA\n" + traceback.format_exc())
                 self.tache.update(etat="erreur", message=str(exc))
         threading.Thread(target=travail, daemon=True).start()
+
+    # --- Dates et carte ------------------------------------------------------------------
+    def albums_presents(self):
+        """Sans les premiers tris Google déjà téléchargés en pleine taille (mêmes photos en double)."""
+        res = [s for s in self.sorties() if s["present"]]
+        dossiers = {Path(s["dossier"]) for s in res}
+        return [s for s in res if not (google_photos.est_apercu(Path(s["dossier"]))
+                                       and google_photos.dossier_final(Path(s["dossier"])) in dossiers)]
+
+    def etat_dates(self):
+        albums = []
+        for a in self.albums_presents():
+            s = self.session(a["sid"], prechauffer=False)
+            e = s.examiner_dates()
+            albums.append({"sid": a["sid"], "nom": a["nom"], "date": a["date"], "n": len(s.photos), "lu": e is not None,
+                           "alertes": sum(1 for x in e["series"] if x["alertes"] and not x["ignoree"]) if e else 0,
+                           "corrigees": sum(1 for x in e["series"] if x["corrigee"]) if e else 0,
+                           "sans_date": len(e["sans_date"]) if e else 0,
+                           "lieux_faux": len(e["lieux_faux"]) if e else 0})
+        return {"albums": albums, "tache": self.tache}
+
+    def lancer_lecture_lieux(self):
+        if self.occupe():
+            raise RuntimeError("Une autre tâche est en cours, attends qu'elle se termine.")
+        a_lire = [s for s in (self.session(a["sid"], prechauffer=False) for a in self.albums_presents())
+                  if s.infos_lieux() is None]
+        if not a_lire:
+            return False
+
+        def travail():
+            for s in a_lire:
+                self.tache["nom"] = s.dossier.name
+                dates_lieux.lire_album(s.sortie, s.analyse["photos"],
+                                       lambda f, t: self._progres("Lecture des dates et des lieux", f, t))
+            return f"{len(a_lire)} albums lus."
+        self._tache_simple("lieux", "Dates et lieux", None, travail)
+        return True
+
+    def lancer_rapprochement(self, s: Session, ids):
+        """Cherche les mêmes scènes dans les photos bien datées des autres appareils de l'album."""
+        if self.occupe():
+            raise RuntimeError("Une autre tâche est en cours, attends qu'elle se termine.")
+        serie, reperes = [s.photos[i] for i in ids if i in s.photos], self.reperes(s, ids)
+        if not serie or not reperes:
+            raise ValueError("Aucune photo bien datée d'un autre appareil dans cet album : utilise une date que tu connais.")
+
+        def travail():
+            r = dates_lieux.rapprocher(serie, reperes, s.sortie / "miniatures",
+                                       lambda f, t: self._progres("Recherche des mêmes scènes", f, t))
+            s.rapprochements[ids[0]] = r or {"rien": True}
+            return "Recherche terminée."
+        self._tache_simple("rapprochement", s.dossier.name, None, travail)
+
+    @staticmethod
+    def reperes(s: Session, ids):
+        """Photos des autres appareils dont la date est sans alerte (ou déjà recalée)."""
+        e = s.examiner_dates()
+        if not e:
+            return []
+        app = {(s.photos[i].get("marque"), s.photos[i].get("modele")) for i in ids if i in s.photos}
+        return [s.photos[i] for x in e["series"] if not x["alertes"] or x["ignoree"] for i in x["photos"]
+                if (s.photos[i].get("marque"), s.photos[i].get("modele")) not in app]
+
+    def _tache_simple(self, type_, nom, sid, travail):
+        self.tache = {"etat": "en cours", "type": type_, "sid": sid, "nom": nom, "etape": "Préparation",
+                      "fait": 0, "total": 0, "message": "", "debut": time.time()}
+
+        def cadre():
+            try:
+                self.tache.update(etat="termine", etape="Terminé", message=travail())
+            except Exception as exc:
+                noter_erreur(f"{nom}\n{traceback.format_exc()}")
+                self.tache.update(etat="erreur", message=str(exc))
+        threading.Thread(target=cadre, daemon=True).start()
+
+    def carte(self):
+        """Toutes les photos avec leur lieu : GPS, validé à la main, ou estimé d'après les photos voisines."""
+        albums, connus, sans = [], [], []
+        for a in self.albums_presents():
+            s = self.session(a["sid"], prechauffer=False)
+            infos, e = s.infos_lieux(), s.examiner_dates()
+            albums.append({"sid": a["sid"], "nom": a["nom"], "date": a["date"], "lu": infos is not None})
+            if infos is None:
+                continue
+            faux = set(e["lieux_faux"])
+            douteuses = {i for x in e["series"] if x["alertes"] and not x["ignoree"] for i in x["photos"]} | set(e["sans_date"])
+            for p in s.analyse["photos"]:
+                if s.decisions.get(p["id"]) == "supprimer" or p.get("capture"):
+                    continue
+                gps = p.get("lieu") or (None if p["id"] in faux else infos[p["id"]].get("gps"))
+                ligne = {"s": a["sid"], "id": p["id"], "t": p["date"]}
+                if gps:
+                    connus.append(dict(ligne, l=gps, q="valide" if p.get("lieu") else "gps", d=p["id"] in douteuses))
+                else:
+                    sans.append(dict(ligne, d=p["id"] in douteuses))
+        points = sorted(((x["t"], x["l"]) for x in connus if not x.pop("d")), key=lambda x: x[0])
+        reste = []
+        for x in sans:
+            est = None if x.pop("d") else dates_lieux.estimer_lieu(x["t"], points)
+            if est:
+                connus.append(dict(x, l=est[0], q="estime", r=est[1]))
+            else:
+                reste.append(x)
+        return {"albums": albums, "photos": connus, "sans": reste, "tache": self.tache}
 
     # --- Suppressions à faire en ligne ---------------------------------------------------
     def suppressions(self):
@@ -1297,6 +1459,14 @@ def creer_gestionnaire(appli: Appli):
                     return self._page("fonds.html", cookie)
                 if chemin == "/suppressions":
                     return self._page("suppressions.html", cookie)
+                if chemin in ("/dates", "/carte"):
+                    return self._page(chemin[1:] + ".html", cookie)
+                if chemin in STATIQUES:
+                    return self._envoyer(200, (DOSSIER_OUTIL / chemin[1:]).read_bytes(), STATIQUES[chemin], cache=True)
+                if chemin == "/api/dates":
+                    return self._json(appli.etat_dates())
+                if chemin == "/api/carte":
+                    return self._json(appli.carte())
                 if chemin == "/google":
                     return self._page("google.html", cookie)
                 if chemin == "/google/retour":  # retour de la page de connexion de Google
@@ -1366,6 +1536,15 @@ def creer_gestionnaire(appli: Appli):
                                    "google": "premier_tri" if s.apercu else
                                    "album" if google_photos.vient_de_google(s.dossier) else None,
                                    "deplacees": len(s.deplacees())})
+            if reste == "dates":
+                e = s.examiner_dates()
+                if e is None:
+                    raise RuntimeError("Les dates de cet album n'ont pas encore été lues.")
+                for x in e["series"]:
+                    x["rapprochement"] = s.rapprochements.get(x["photos"][0])
+                    x["reperes"] = len(appli.reperes(s, x["photos"])) if x["alertes"] else 0
+                return self._json(dict(e, nom=s.dossier.name, dates={
+                    i: [p["date"], dates_lieux.date_appareil(p)] for i, p in s.photos.items()}))
             if reste == "export":
                 return self._json(s.export)
             if reste == "envoi":
@@ -1435,6 +1614,18 @@ def creer_gestionnaire(appli: Appli):
                         raise ValueError("Pas d'export Google dans ce dossier : il doit contenir les fichiers takeout-….zip.")
                     return self._json(appli.lancer_analyse(dossier,
                                                            bool(corps.get("reanalyser"))))
+                if chemin == "/api/dates/lire":
+                    return self._json({"ok": appli.lancer_lecture_lieux()})
+                if chemin == "/api/lieux":  # {sid: {id: [lat, lon] ou null}}
+                    lots = {}
+                    for sid, lieux in (corps.get("lieux") or {}).items():
+                        s = appli.session(sid, prechauffer=False)
+                        lots[sid] = {i: l and dates_lieux.coordonnees_valides(*l) for i, l in lieux.items() if i in s.photos}
+                        if any(l and not lots[sid][i] for i, l in lieux.items() if i in s.photos):
+                            raise ValueError("Position invalide.")
+                    for sid, lieux in lots.items():
+                        appli.session(sid, prechauffer=False).corriger(lieux=lieux)
+                    return self._json({"ok": True})
                 if chemin.startswith("/api/google/"):
                     action = chemin.rsplit("/", 1)[1]
                     if action == "telecharger":
@@ -1550,6 +1741,26 @@ def creer_gestionnaire(appli: Appli):
                 for i in ids:
                     s.decisions[i] = statut
                 s.sauver_decisions()
+                return self._json({"ok": True})
+            if action in ("dates", "dates_verifier", "dates_ignorer", "dates_couper", "dates_rapprocher"):
+                ids = [i for i in corps.get("ids") or [] if i in s.photos]
+                if not ids:
+                    return self._json({"erreur": "aucune photo"}, 400)
+                if action in ("dates", "dates_verifier"):
+                    dec = round(float(corps["decalage"]))
+                    v = dates_lieux.verifier_decalage([s.photos[i] for i in ids], dec, time.time(), s.latitude())
+                    if action == "dates_verifier":
+                        return self._json(v)
+                    if appli.occupe() or "en cours" in (s.export["etat"], s.envoi["etat"]):
+                        raise RuntimeError("Une autre tâche est en cours, attends qu'elle se termine.")
+                    s.corriger(ids, decalage=dec)
+                    appli.ajouter_biblio(s.dossier)
+                elif action == "dates_ignorer":
+                    s.corriger(ids, ignorer=bool(corps.get("oui", True)))
+                elif action == "dates_couper":
+                    s.corriger(couper=ids[0])
+                else:
+                    appli.lancer_rapprochement(s, ids)
                 return self._json({"ok": True})
             if action == "ameliorer":
                 appli.lancer_ameliorations(s, corps.get("ids"))

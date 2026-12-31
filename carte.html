@@ -1,0 +1,97 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Carte · Tri Photos</title>
+<link rel="icon" href="data:,"><link rel="stylesheet" href="/static/leaflet.css"><style>
+:root{--fond:#0e1318;--carte:#141b22;--carte2:#212c37;--txt:#eef2f4;--doux:#9aa8b3;--ligne:#2a3642;--accent:#3f9a6e;--soleil:#ffb27f;--rouge:#ff9a86;--titre:"Bahnschrift","Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--fond);color:var(--txt);font:15px/1.45 system-ui,sans-serif}
+main{max-width:1200px;margin:auto;padding:24px 16px 80px}
+a{color:inherit} h1{font-size:30px;margin:0 0 4px;font-family:var(--titre);text-transform:uppercase;letter-spacing:.05em}
+h2{font-size:15px;margin:28px 0 8px;text-transform:uppercase;letter-spacing:.08em;color:var(--doux)}
+.info{color:var(--doux);margin:4px 0} .bloc{background:var(--carte);border:1px solid var(--ligne);border-radius:12px;padding:14px 16px;margin:8px 0}
+button,.btn,select,input{font:inherit;color:var(--txt);background:var(--fond);border:1px solid var(--ligne);border-radius:8px;padding:7px 12px}
+button,.btn{cursor:pointer;text-decoration:none;display:inline-block} button:disabled{opacity:.45;cursor:default}
+.p{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.l{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--txt);color:var(--fond);padding:9px 16px;border-radius:99px;font-weight:600;opacity:0;transition:opacity .2s;pointer-events:none;max-width:90vw}
+.toast.vu{opacity:1}
+.barre{height:8px;background:var(--fond);border-radius:99px;overflow:hidden;margin:10px 0 0} .barre i{display:block;height:100%;background:var(--accent)}
+body{height:100dvh;display:flex;flex-direction:column} .haut{padding:12px 16px;display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.haut h1{font-size:22px;margin:0} select{max-width:260px} .zone{flex:1;display:flex;min-height:0} #carte{flex:1;background:var(--carte2);z-index:0}
+#panneau{width:340px;overflow:auto;padding:12px;border-left:1px solid var(--ligne)} #vues{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:10px}
+.v{padding:0;border:2px solid transparent;border-radius:9px;overflow:hidden;background:var(--carte);font-size:11.5px;color:var(--doux);text-align:left} .v.on{border-color:var(--soleil)}
+.v img{width:100%;height:100px;object-fit:cover;display:block} .v span{display:block;padding:4px 6px}
+.pin{border:3px solid #fff;border-radius:10px;background:#000 center/cover;box-shadow:0 2px 8px #0008} .pin.est{border:3px dashed var(--soleil)}
+.pin b{position:absolute;right:-9px;top:-9px;background:var(--accent);color:#fff;border-radius:99px;padding:1px 7px;font-size:12px}
+.placer #carte{cursor:crosshair} .leaflet-control-layers{color:#222} .leaflet-control-layers input{padding:0}
+@media(max-width:760px){.zone{flex-direction:column} #panneau{width:auto;height:42%;border-left:0;border-top:1px solid var(--ligne)}}
+</style></head><body><div class="haut"><a href="/" style="color:var(--doux)">← Tri Photos</a><h1>Carte</h1>
+<select id="album" aria-label="Album"></select><label class="l" style="gap:6px"><input type="checkbox" id="est" checked> Lieux estimés</label>
+<button id="b-sans"></button><a class="btn" href="/dates">Dates</a><span class="info" id="bilan"></span></div>
+<div id="tache" style="padding:0 16px"></div>
+<div class="zone"><div id="carte"></div><aside id="panneau" hidden><div class="l" style="justify-content:space-between"><b id="p-titre"></b><button id="p-fermer" aria-label="Fermer">✕</button></div>
+<p class="info" id="p-aide"></p><div class="l"><button id="p-tout">Tout choisir</button><button id="p-valider" class="p">Valider le lieu estimé</button><button id="p-placer">Placer sur la carte</button><button id="p-retirer">Retirer mon lieu</button><button id="p-voir">Agrandir</button></div><div id="vues"></div></aside></div>
+<div class="toast" id="toast"></div><script src="/static/leaflet.js"></script>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('vu');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('vu'),3500);}
+async function lire(u,c){const r=await fetch(u,c?{method:'POST',body:JSON.stringify(c)}:{});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.erreur||'Erreur');return j;}
+const essai=f=>async(...a)=>{try{await f(...a);}catch(e){toast(e.message);}};
+const mini=(s,i)=>`/s/${s}/mini/${encodeURIComponent(i)}.jpg`, grand=(s,i)=>`/s/${s}/original/${encodeURIComponent(i)}.jpg`;
+const fmt=t=>new Date(t*1000).toLocaleString('fr-FR',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+async function suivre(zone){for(;;){const t=await lire('/api/tache');if(t.etat!=='en cours'){zone.innerHTML='';if(t.etat==='erreur')toast(t.message);return t;}
+  zone.innerHTML=`<div class="bloc"><b>${esc(t.etape)}</b> ${esc(t.nom)} ${t.total?t.fait+'/'+t.total:''}<div class="barre"><i style="width:${t.total?100*t.fait/t.total:0}%"></i></div></div>`;await new Promise(r=>setTimeout(r,1000));}}
+
+const Q=new URLSearchParams(location.search);let C={albums:[],photos:[],sans:[]},vue=[],choix=new Set(),placer=false,ouvert=null;
+const m=L.map('carte',{maxZoom:19}).setView([46,6],5), couches=L.layerGroup().addTo(m), cle=p=>p.s+'/'+p.id;
+const osm=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'});
+const ign=L.tileLayer('https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&FORMAT=image/png&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}',{maxZoom:19,attribution:'© IGN'});
+let fond='';try{fond=localStorage.getItem('tri-carte');}catch(e){}
+(fond==='IGN (France)'?ign:osm).addTo(m);L.control.layers({'OpenStreetMap (monde)':osm,'IGN (France)':ign}).addTo(m);L.control.scale({imperial:false}).addTo(m);
+m.on('baselayerchange',e=>{try{localStorage.setItem('tri-carte',e.name);}catch(_){}});
+let averti=false;for(const f of [osm,ign])f.on('tileerror',()=>{if(!averti){averti=true;toast('Fond de carte indisponible : il faut internet.');}});
+const visibles=()=>{const a=$('#album').value;return C.photos.filter(p=>(!a||p.s===a)&&($('#est').checked||p.q!=='estime'));};
+const sansLieu=()=>C.sans.filter(p=>!$('#album').value||p.s===$('#album').value);
+function dessiner(){
+  couches.clearLayers();const g=new Map(),z=m.getZoom(),zone=m.getBounds().pad(.3);
+  for(const p of visibles()){if(!zone.contains(p.l))continue;const q=m.project(p.l,z),k=Math.floor(q.x/64)+'_'+Math.floor(q.y/64);if(!g.has(k))g.set(k,[]);g.get(k).push(p);}
+  for(const ph of g.values()){
+    const lat=ph.reduce((s,p)=>s+p.l[0],0)/ph.length,lon=ph.reduce((s,p)=>s+p.l[1],0)/ph.length,t=ph.length>1?54:44;
+    const ic=L.divIcon({className:'',iconSize:[t,t],html:`<div class="pin ${ph.every(p=>p.q==='estime')?'est':''}" style="width:${t}px;height:${t}px;background-image:url('${mini(ph[0].s,ph[0].id).replace(/'/g,'%27')}')">${ph.length>1?`<b>${ph.length}</b>`:''}</div>`});
+    L.marker([lat,lon],{icon:ic}).addTo(couches).on('click',()=>placer?poser({lat,lng:lon}):montrer(ph,`${ph.length} photo${ph.length>1?'s':''} ici`));
+  }
+}
+function bilan(){
+  const v=visibles(),e=v.filter(p=>p.q==='estime').length,s=sansLieu().length;
+  $('#bilan').textContent=`${v.length} photos sur la carte${e?`, dont ${e} estimées (cadre en pointillés)`:''}`;
+  $('#b-sans').textContent=`Sans lieu (${s})`;$('#b-sans').disabled=!s;dessiner();
+}
+function cadrer(){const v=visibles();if(v.length)m.fitBounds(L.latLngBounds(v.map(p=>p.l)).pad(.15),{maxZoom:15});}
+function montrer(ph,titre){vue=[...ph].sort((a,b)=>a.t-b.t);choix=new Set();ouvert=titre;finPlacer();$('#panneau').hidden=false;$('#p-titre').textContent=titre;
+  $('#vues').innerHTML=vue.map((p,k)=>`<button class="v" data-k="${k}"><img loading="lazy" src="${mini(p.s,p.id)}" alt=""><span>${esc(p.id)}<br>${fmt(p.t)}<br>${{gps:'GPS de l\'appareil',valide:'Lieu validé',estime:`Estimé, à environ ${p.r<1000?p.r+' m':(p.r/1000).toFixed(1).replace('.',',')+' km'} près`}[p.q]||'Sans lieu'}</span></button>`).join('');
+  maj();m.invalidateSize();}
+const pris=()=>vue.filter(p=>choix.has(cle(p)));
+function maj(){const c=pris();$('#vues').querySelectorAll('.v').forEach(b=>b.classList.toggle('on',choix.has(cle(vue[b.dataset.k]))));
+  $('#p-aide').textContent=placer?'Clique sur la carte, à l\'endroit où ces photos ont été prises.':c.length?`${c.length} choisie${c.length>1?'s':''}`:'Clique sur les photos à modifier.';
+  $('#p-valider').hidden=!vue.some(p=>p.q==='estime');$('#p-valider').disabled=!c.some(p=>p.q==='estime');$('#p-placer').disabled=!c.length;$('#p-placer').textContent=placer?'Annuler':'Placer sur la carte';
+  $('#p-retirer').hidden=!vue.some(p=>p.q==='valide');$('#p-retirer').disabled=!c.some(p=>p.q==='valide');$('#p-voir').disabled=c.length!==1;document.body.classList.toggle('placer',placer);}
+function finPlacer(){placer=false;document.body.classList.remove('placer');}
+async function enregistrer(ph,lieu){const l={};for(const p of ph)(l[p.s]??={})[p.id]=lieu(p);await lire('/api/lieux',{lieux:l});$('#panneau').hidden=true;finPlacer();m.invalidateSize();C=await lire('/api/carte');bilan();toast('Lieu enregistré');}
+const poser=essai(async ll=>{const w=L.latLng(ll).wrap();await enregistrer(pris(),()=>[w.lat,w.lng]);});
+m.on('click',e=>{if(placer)poser(e.latlng);});m.on('moveend',dessiner);
+$('#vues').onclick=e=>{const b=e.target.closest('.v');if(!b)return;const k=cle(vue[b.dataset.k]);choix.has(k)?choix.delete(k):choix.add(k);maj();};
+$('#p-tout').onclick=()=>{choix=choix.size===vue.length?new Set():new Set(vue.map(cle));maj();};
+$('#p-fermer').onclick=()=>{$('#panneau').hidden=true;finPlacer();m.invalidateSize();};
+$('#p-placer').onclick=()=>{placer=!placer;maj();};
+$('#p-valider').onclick=essai(()=>enregistrer(pris().filter(p=>p.q==='estime'),p=>p.l));
+$('#p-retirer').onclick=essai(()=>enregistrer(pris().filter(p=>p.q==='valide'),()=>null));
+$('#p-voir').onclick=()=>{const p=pris()[0];open(grand(p.s,p.id),'_blank');};
+$('#b-sans').onclick=()=>montrer(sansLieu(),'Photos sans lieu');
+$('#album').onchange=()=>{$('#panneau').hidden=true;m.invalidateSize();bilan();cadrer();};$('#est').onchange=bilan;
+essai(async()=>{
+  C=await lire('/api/carte');
+  if(C.albums.some(a=>!a.lu)){if(C.tache.etat!=='en cours')await lire('/api/dates/lire',{});await suivre($('#tache'));m.invalidateSize();C=await lire('/api/carte');}
+  $('#album').innerHTML='<option value="">Tous les albums</option>'+C.albums.map(a=>`<option value="${a.sid}">${esc(a.nom)}</option>`).join('');
+  if(Q.get('s'))$('#album').value=Q.get('s');bilan();cadrer();if(Q.get('sans')&&sansLieu().length)$('#b-sans').click();
+})();
+</script></body></html>

@@ -19,6 +19,7 @@ import numpy as np
 from PIL import Image, ImageCms, ImageOps
 
 import config_tri
+import dates_lieux
 
 try:
     import rawpy
@@ -735,6 +736,7 @@ def lancer(dossier: Path, sortie: Path, processus: int, utiliser_ia=True, nombre
         print(f"  ! {nom} illisible : {msg}")
     if not photos:
         return None
+    dates_lieux.appliquer(photos, dates_lieux.lire_corrections(sortie))  # dates déjà recalées par l'utilisateur
     photos.sort(key=lambda p: (p["date"], p["id"]))
 
     notes_esth, mode_ia = None, "aucune"
