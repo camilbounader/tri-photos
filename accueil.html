@@ -249,7 +249,7 @@ function rendre(){
   const occupe = t.etat==='en cours';
   if(t.etat==='en cours' || t.etat==='termine' || t.etat==='erreur'){
     const pc = t.total ? Math.round(100*t.fait/t.total) : 0;
-    const titre = t.etat==='erreur' ? 'Problème' : t.etat==='termine' ? (t.type==='fonds' ? 'Terminé' : 'Prêt à trier') : ({import:'Import de la carte', takeout:'Import et analyse', fonds:'Création'}[t.type] || 'Analyse en cours');
+    const titre = t.etat==='erreur' ? 'Problème' : t.etat==='termine' ? (t.type==='fonds' ? 'Terminé' : 'Prêt à trier') : ({import:'Import de la carte', takeout:'Import et analyse', fonds:'Création', ia:'Amélioration IA'}[t.type] || 'Analyse en cours');
     h = section('En cours') + `<div class="bloc tache ${t.etat==='erreur'?'erreur':''}"><h3>${esc(titre)} — ${esc(t.nom||'')}</h3>`;
     if(t.etat==='en cours'){
       h += `<div class="note" style="color:var(--txt)">${esc(t.etape)} ${t.total?`· ${t.fait}/${t.total}`:''} ${esc(t.message||'')}</div>

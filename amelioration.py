@@ -79,11 +79,13 @@ def obtenir():
 
 
 def _x4(rgb, taille=384, marge=16):
-    """Agrandit 4 fois par tuiles (la mémoire de la carte graphique reste limitée)."""
+    """Agrandit par tuiles (la mémoire de la carte graphique reste limitée) : 4 fois, ou 2 fois
+    pour une grande photo, dont la version x4 ne tiendrait pas en mémoire."""
     import torch
     m, appareil = obtenir()
     h, w = rgb.shape[:2]
-    sortie = np.empty((h * 4, w * 4, 3), np.uint8)
+    f = 2 if h * w > 3_000_000 else 4
+    sortie = np.empty((h * f, w * f, 3), np.uint8)
     with torch.inference_mode():
         for y in range(0, h, taille):
             for x in range(0, w, taille):
@@ -93,7 +95,10 @@ def _x4(rgb, taille=384, marge=16):
                 r = m(t.half() if appareil == "cuda" else t)[0].float().clamp(0, 1)
                 r = (r * 255 + 0.5).byte().permute(1, 2, 0).cpu().numpy()
                 ye, xe = min(h, y + taille), min(w, x + taille)
-                sortie[y * 4:ye * 4, x * 4:xe * 4] = r[(y - y0) * 4:(ye - y0) * 4, (x - x0) * 4:(xe - x0) * 4]
+                r = r[(y - y0) * 4:(ye - y0) * 4, (x - x0) * 4:(xe - x0) * 4]
+                if f == 2:
+                    r = cv2.resize(r, (r.shape[1] // 2, r.shape[0] // 2), interpolation=cv2.INTER_AREA)
+                sortie[y * f:ye * f, x * f:xe * f] = r
     return sortie
 
 
@@ -124,12 +129,15 @@ def besoin(rgb, agrandissement):
     return max(flou, bruit, agr), raisons
 
 
-def ameliorer(crop, largeur, hauteur, force):
+def ameliorer(crop, largeur, hauteur, force, demande=False):
     """Met le recadrage à la taille exacte de l'écran et l'améliore si besoin.
+    demande : l'utilisateur l'a demandé pour cette photo, on améliore même si elle paraît propre.
     Renvoie (image, raisons, vrai si l'IA a servi)."""
     agr = largeur / crop.shape[1]
     base = cv2.resize(crop, (largeur, hauteur), interpolation=cv2.INTER_AREA if agr < 1 else cv2.INTER_LANCZOS4)
     b, raisons = besoin(base, agr)
+    if demande and not raisons:
+        b, raisons = 0.3, ["grain"]
     if force <= 0 or not raisons:
         return base, [], False
     if obtenir() is not None:
